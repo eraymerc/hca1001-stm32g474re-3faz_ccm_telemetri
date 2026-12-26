@@ -1,0 +1,49 @@
+EK İŞLER — şimdilik ertelenenler
+================================
+
+Donanım koruması
+----------------
+1. Aşırı akım için donanım kesmesi (TIM8 BKIN / BKIN2)
+   - Şu an aşırı akım koruması yalnızca yazılımda (ADC kesmesinde, ±25 A).
+     ADC kesmesi takılır veya durursa MOE'yi kapatan bir şey yok.
+   - Plan: dahili COMP + DAC ile her faz akımı için eşik, COMP çıkışı TIM8
+     BKIN2'ye → PWM çıkışları donanımda, yazılımdan bağımsız kapanır.
+   - Çift yönlü akım için her faza iki eşik (pozitif / negatif) gerekir;
+     COMP girişlerinin hangi pinlere bağlanabildiği (PA0, PA1, PB13 ...)
+     kontrol edilmeli.
+
+2. Bağımsız watchdog (IWDG)
+   - Ana döngü veya ADC kesmesi kilitlenirse kartı resetler.
+   - Reset sonrası PWM çıkışları kapalı başlar (MOE=0), motor GUI'den
+     komut gelmeden çalışmaz.
+
+3. HSE (kristal) arızası sonrası açılış
+   - CSS sonrası kart resetleniyor; HSE hâlâ çalışmıyorsa SystemClock_Config
+     başarısız olur ve kart Error_Handler'da (çıkışlar kapalı) bekler.
+   - İleride: HSI tabanlı yedek saat ile açılıp GUI'ye hata bildirmek.
+
+Ölçüm
+-----
+4. DC bara gerilimi (V_DC) ölçümü
+   - Şu an V_DC ölçülmüyor; firmware sabit 310 V kabul ediyor.
+   - Etkilediği yerler: PWM normalizasyonu (V/f ve FOC'ta istenen gerilim
+     ile uygulanan gerilim farklı olur) ve enkodersiz FOC gözlemcisi
+     (gözlemci gerilimi "görev oranı × V_DC" olarak hesaplar; V_DC hatası
+     doğrudan açı/hız tahmin hatasına döner).
+   - Bara doğrultucu + kondansatörden besleniyorsa 100 Hz dalgalanma da
+     gözlemciye girer.
+   - Plan: izoleli V_DC ölçüm kanalı (örn. LV25-P veya bölücü + izolasyon
+     yükselteci), boş bir ADC kanalına bağlanır (örn. PA4 / ADC2_IN17 veya
+     ADC5); ölçülen V_DC modülasyon normalizasyonunda ve gözlemcide
+     kullanılır.
+
+FOC
+---
+5. Enkoderli FOC modu
+   - FOC modunda açı kaynağı GUI'den seçilir (enkoderli / enkodersiz).
+     GUI'de enkoder seçeneği mevcut, ancak firmware şimdilik enkoderli
+     seçimi reddeder (REJECTED); yalnızca enkodersiz (gözlemci) çalışır.
+   - Gerekenler: enkoder donanımı (ABZ artımlı enkoder veya Hall),
+     timer enkoder arayüzü (örn. TIM2/TIM3 encoder mode) ve pin seçimi,
+     enkoder ile rotor d-ekseni hizalaması (ofset), hız hesabı,
+     enkoder arıza algılama.

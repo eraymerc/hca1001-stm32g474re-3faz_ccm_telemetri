@@ -1,0 +1,1256 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[turkish]{babel}
+\usepackage{textcomp}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{pdflscape}
+\usepackage{tikz}
+\usetikzlibrary{babel,positioning,arrows.meta,calc,fit}
+\colorlet{hwfill}{black!6}
+% babel-turkish '=' aktif karakteri \resizebox içindeki TikZ'i bozar.
+\AtBeginDocument{\shorthandoff{=}}
+\setlength{\emergencystretch}{2em}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\title{Üç Fazlı Motor Sürücü -- Donanım Bağlantıları ve Yazılım}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\section{PWM}
+
+\begin{center}
+\small
+\begin{tabular}{@{}L{4.3cm}L{10.2cm}@{}}
+\toprule
+Parametre & Değer \\
+\midrule
+Zamanlayıcı & TIM8, merkez hizalı (mod 3), PSC = 0, saat 170 MHz \\
+ARR & 5666 \\
+PWM periyodu & $2 \cdot \mathrm{ARR} = 11\,332$ saat $= 66{,}659$~\textmu s
+  (sayıcı $0 \to \mathrm{ARR} \to 0$) \\
+Anahtarlama frekansı $f_{PWM}$ & $170~\mathrm{MHz} / (2 \cdot 5666) = 15\,001{,}76$ Hz \\
+Dead time & 2 \textmu s: CKD = /2 ($t_{DTS} = 11{,}76$ ns), DTG = 149
+  $\Rightarrow (64 + 21) \cdot 2\,t_{DTS}$ \\
+Güncelleme olayı & Tepe ve vadi (RCR = 0); TRGO = güncelleme \\
+Kontrol frekansı & $2 f_{PWM} = 30\,003{,}53$ Hz ($\Delta t = 33{,}329$ \textmu s) \\
+CCR önyükleme & Açık: kesmede yazılan CCR1..3 bir sonraki güncellemede geçerli olur \\
+En kısa darbe & \texttt{leg\_compare}: $m \in [-1, 1]$ kırpması,
+  CCR $= \lfloor \tfrac{\mathrm{ARR}}{2}(1 + m) \rfloor$, ardından
+  CCR $\in [170,\ 5496]$ (\texttt{CCR\_PULSE\_MIN} $= \lceil 2~\text{\textmu s} \cdot
+  170~\mathrm{MHz}/2 \rceil = 170$); görev oranı \%3,0 -- \%97,0, en kısa darbe
+  2,0 \textmu s. Open loop ve FOC. Varsayılan $V_{DC}$ ile hesaplanır; yalnızca faz
+  tepe gerilimi yaklaşık 168 V'u aşınca etkir. $V_{LIM}$ ile bacaklar \%7,5 -- \%92,5,
+  bir eksende 8 V HCA ile $\approx$ \%5,3 -- \%94,7 aralığındadır \\
+Çıkışlar & CH1..3 + CH1N..3N; OSSR = OSSI = 1, boşta seviyesi RESET \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{Modülasyon indeksi ve gerilim sınırları}
+
+\begin{center}
+\small
+\begin{tabular}{@{}L{4.3cm}L{3.4cm}L{6.6cm}@{}}
+\toprule
+Büyüklük & Değer & Açıklama \\
+\midrule
+Normalizasyon & $m_x = \dfrac{v_x + v_0}{V_{DC}/2}$ &
+  Kesin; modülasyon indeksi kazanç değildir \\
+\texttt{VDC} & 310 V & Sabit varsayım; ölçülmez \\
+\texttt{M\_MAX} & 0,85 & Modülasyon indeksi sınırı; ölçülen
+  $\approx$\%10 DC bara dalgalanmasına karşı pay \\
+\texttt{V\_LIM} & $M_{MAX} V_{DC}/\sqrt{3} = 152{,}13$ V &
+  Faz tepe gerilimi sınırı. FOC (\texttt{FOC\_V\_LIM}): gerilim vektörü
+  sınırı (orantılı ölçekleme, anti-windup). Open loop: V/f genlik tavanı
+  \texttt{V\_VF\_MAX} $= \min(V_{MAX}, V_{LIM})$ \\
+Bara $-$\%10 (279 V) & $M = 0{,}85 \cdot 310/279 = 0{,}94$ &
+  Doğrusal bölgede ($M \le 1$, min-max sıfır bileşen) \\
+HCA katkısı & $\pm 8$ V &
+  $dq$ sınırından sonra eklenir: $152{,}13 + 8 = 160{,}13$ V; $-$\%10 baradaki
+  doğrusal sınırın ($279/\sqrt{3} = 161{,}08$ V) altında \\
+Bacak kırpması & $m_x \in [-1,\,1]$, CCR $\in [170, 5496]$ & Son güvenlik \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Akım Sensörleri}
+
+\begin{itemize}
+  \item Her faz için bir adet LEM LESR 25-NP (toplam 3 adet).
+  \item Primerden 2 tur geçirilir.
+  \item Hassasiyet: 50 mV/A.
+  \item Merkez (sıfır akım) gerilimi: 1,65 V.
+\end{itemize}
+
+\section{ADC Bağlantıları}
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+ADC & Kanal & Pin & Bağlantı \\
+\midrule
+ADC1 & IN1 & PA0  & Faz A akım sensörü (LEM) çıkışı \\
+ADC2 & IN2 & PA1  & Faz B akım sensörü (LEM) çıkışı \\
+ADC3 & IN5 & PB13 & Faz C akım sensörü (LEM) çıkışı \\
+ADC4 & IN3 & PB12 & VREF hattı (1,65 V) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{ADC ve TIM3 ayarları}
+
+\begin{center}
+\small
+\begin{tabular}{@{}L{3.4cm}L{11.1cm}@{}}
+\toprule
+Ayar & Değer \\
+\midrule
+Grup & Regular, tek kanal (rank 1), dört ADC bağımsız mod \\
+Saat & Senkron PCLK/4 = 42,5 MHz \\
+Örnekleme & 24,5 çevrim; dönüşüm toplam 37 ADC çevrimi \\
+Aşırı örnekleme & $\times 16$, sağa kaydırma 4 (12 bit sonuç); tetiklemeli
+  aşırı örnekleme (TROVS): 16 dönüşümün her biri ayrı tetikle başlar \\
+Tetik & TIM3 TRGO, yükselen kenar; dört ADC aynı tetik \\
+TIM3 & PSC = 0, ARR = 353 (354 saat = 2,082 \textmu s, 480,06 kHz),
+  CCR1 = 353; TRGO = OC1 karşılaştırma darbesi; slave modu: birleşik
+  reset + tetik, ITR5 = TIM8 TRGO \\
+Kesme & Yalnızca ADC2 EOC (ADC1\_2\_IRQn, öncelik 0) $\to$
+  \texttt{Control\_AdcIsr} \\
+Overrun & DR üzerine yazılır; OVR bayrağı kesmede okunur \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{Örnekleme zamanlaması}
+
+\begin{itemize}
+  \item Her TIM8 güncellemesi (tepe ve vadi, kontrol anı $t_k$) TIM3'ü
+        sıfırlar ve başlatır.
+  \item TIM3, güncellemeden sonraki $353 + 354\,n$ ($n = 0 \ldots 15$)
+        saat anlarında tetik verir. 16.\ tetik 5663'te, sonraki güncelleme
+        5666'dadır ($16 \cdot 354 = 5664 \le 5666$); 17.\ tetik oluşmaz.
+  \item Her tetik dört ADC'de birer dönüşüm başlatır. 16.\ dönüşümden sonra
+        DR'ye 16 sonucun 4 bit kaydırılmış toplamı (ortalaması) yazılır ve EOC
+        kalkar.
+  \item Sonuç, $t_k$'de biten yarım PWM periyodu $[t_{k-1}, t_k]$ boyunca
+        eşit aralıklı 16 örneğin ortalamasıdır. Örneklerin ağırlık merkezi
+        $t_k$'den 2609 saat = 15,35 \textmu s öncedir.
+  \item EOC, $t_k$'den yaklaşık 0,88 \textmu s sonra gelir (16.\ tetik
+        $t_k - 3$ saat, ardından 37 ADC çevrimi).
+  \item Kesme: ADC2 EOC $\to$ ADC1/3/4 EOC için sınırlı bekleme (64 tur)
+        $\to$ ADC1..4 DR okunur. EOC zamanında gelmezse veya OVR varsa
+        \texttt{fault\_flags} bit2 (uyarı) kalkar.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+    font=\small,
+    >={Stealth[length=1.8mm]},
+    lbl/.style={font=\footnotesize, inner sep=1.5pt},
+  ]
+  \def\H{6.5}
+  \pgfmathsetmacro{\w}{\H*(354/5666)}
+  % ── Satır etiketleri ──────────────────────────────────────────
+  \node[lbl, anchor=east, align=right] at (-1.8,5.0) {TIM8 CNT\\(taşıyıcı)};
+  \node[lbl, anchor=east, align=right] at (-1.8,2.9) {TIM3 CNT\\(ARR = 353,\\354 saat = 2,08 \textmu s)};
+  \node[lbl, anchor=east, align=right] at (-1.8,1.5) {ADC tetikleri\\(TIM3 TRGO)};
+  % ── Güncelleme çizgileri ─────────────────────────────────────
+  \foreach \x/\t/\s in {0/{t_{k-1}}/vadi, 6.5/{t_k}/tepe, 13/{t_{k+1}}/vadi} {
+    \draw[densely dashed, black!50] (\x,-2.0) -- (\x,6.3);
+    \node[lbl, anchor=north] at (\x,-2.0) {$\t$};
+    \node[lbl, anchor=south, align=center] at (\x,6.3) {\s: güncelleme\\+ TRGO};
+  }
+  \begin{scope}
+    \clip (-1.7,-2) rectangle (15.2,7);
+    % TIM8 üçgen
+    \draw[thick] (-6.5,5.8) -- (0,4.2) -- (6.5,5.8) -- (13,4.2) -- (19.5,5.8);
+    % TIM3 testere dişi, her güncellemede sıfırlanır
+    \foreach \u in {-6.5,0,6.5,13} {
+      \foreach \n in {0,...,15} {
+        \draw (\u+\n*\w,2.4) -- (\u+\n*\w+\w,3.4) -- (\u+\n*\w+\w,2.4);
+        \draw[->] (\u+\n*\w+\w,1.1) -- (\u+\n*\w+\w,1.9);
+      }
+    }
+  \end{scope}
+  \node[lbl, anchor=south] at (6.5,5.85) {ARR = 5666};
+  \node[lbl, anchor=north] at (0,4.15) {0};
+  % ── Ortalama penceresi ───────────────────────────────────────
+  \fill[black!8] (0,0.15) rectangle (6.5,0.85);
+  \draw (0,0.15) rectangle (6.5,0.85);
+  \node[lbl] at (3.25,0.5) {16 örnek ortalaması $\to i(t_k)$};
+  \pgfmathsetmacro{\cx}{\H - \H*(2609/5666)}
+  \draw[thick] (\cx,-0.6) -- (\cx,0.15);
+  \draw[<->] (\cx,-0.4) -- node[lbl, below] {15,35 \textmu s (2609 saat)} (6.5,-0.4);
+  \node[lbl, anchor=east, align=right] at (\cx-0.1,-0.4) {örneklerin\\ağırlık merkezi};
+  % ── 16. tetik ve EOC / ISR ───────────────────────────────────
+  \node[lbl, anchor=west, fill=white] (t16) at (7.4,3.85) {16.\ tetik: $t_k - 3$ saat};
+  \draw[->] (t16.west) -- (6.47,2.0);
+  \pgfmathsetmacro{\ex}{\H + \H*(0.88/33.329)}
+  \draw[very thick, ->] (\ex,1.0) -- (\ex,-0.7);
+  \node[lbl, anchor=west, align=left] at (\ex+0.1,0.0)
+      {ADC2 EOC $\to$ kontrol kesmesi ($\approx t_k + 0{,}88$ \textmu s)};
+  \draw[->] (\ex,-1.2) -- node[lbl, below, pos=0.4] {kesmede yazılan CCR'ler $t_{k+1}$'de yüklenir (önyükleme)} (13,-1.2);
+\end{tikzpicture}%
+}
+\caption{Akım örnekleme zamanlaması. TIM8 her tepe ve vadide TIM3'ü yeniden
+başlatır; TIM3 yarım periyot başına 16 ADC tetiği üretir. Kontrol kesmesi
+$[t_{k-1}, t_k]$ penceresinin 16 örneklik ortalamasını kullanır.}
+\label{fig:adc_zaman}
+\end{figure}
+
+\subsection*{Açılış sırası}
+
+\begin{enumerate}
+  \item ADC kalibrasyonu (tek uçlu, dört ADC).
+  \item Kesme izinleri: yalnızca ADC2 EOCIE; ADC1/3/4 IER = 0.
+  \item ADC1, ADC3, ADC4, ADC2 başlatılır (tetik beklerler).
+  \item TIM3 hazırlanır ama saymaz (birleşik reset + tetik, CEN = 0,
+        CNT = 0).
+  \item TIM8 başlatılır (MOE = 0). TIM3 ilk TIM8 TRGO ile başlar; ilk
+        16 örneklik grup tam bir yarım periyoda hizalıdır.
+\end{enumerate}
+
+\subsection*{Akım hesaplama}
+
+\[
+  i_x = \big((c_x - c_{ref}) - (o_x - o_{ref})\big)\,K,\qquad
+  K = \frac{3{,}3~\mathrm{V}}{4096 \cdot 0{,}05~\mathrm{V/A}} = 16{,}113~\mathrm{mA/LSB}
+\]
+$c_x$: ADC kodu ($x = a, b, c$), $c_{ref}$: ADC4 (VREF) kodu, $o$: sıfır akım
+ofsetleri. Ofset ölçümü MOE = 0 iken yapılır: ilk 40 örnek atılır, sonraki
+1024 örnek ortalanır.
+
+\section{Bağlantı Adımları}
+
+\begin{enumerate}
+  \item Laboratuvar güç kaynağı 1,65 V'a ayarlanır.
+  \item Kaynağın (+) ucu VREF hattına, oradan da üç LEM sensörünün REF pinine
+        doğrudan bağlanır.
+  \item VREF hattı ile GND arasına 220 $\Omega$ direnç bağlanır.
+  \item Kaynağın (--) ucu GND'ye bağlanır.
+  \item LEM sensörlerinin çıkışları ADC pinlerine (PA0, PA1, PB13) doğrudan
+        bağlanır.
+  \item VREF hattı PB12 pinine jumper ile doğrudan bağlanır.
+\end{enumerate}
+
+\section{Derleme Anı Ayarları}
+
+\begin{center}
+\small
+\begin{tabular}{@{}lL{7.6cm}l@{}}
+\toprule
+Ayar (\texttt{main.c}) & Seçenekler & Varsayılan \\
+\midrule
+\texttt{CONTROL\_TYPE} & 0: open loop (V/f), 1: FOC (enkodersiz) & 0 \\
+\texttt{ANGLE\_MATH}   & 0: yazılım (\texttt{sinf}, \texttt{cosf},
+  \texttt{atan2f}, \texttt{sqrtf}), 1: donanım CORDIC & 1 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item FOC derlemesinde kontrol yolu ve \texttt{hca\_lib.c} \texttt{-O2}
+        ile derlenir (Makefile \texttt{-Og}); open loop derlemesi
+        \texttt{-Og} kalır.
+  \item CORDIC: açılar 32 bit tur kesri (q1.31), 6 çevrim hassasiyet,
+        kesmede doğrudan yazmaç erişimi.
+  \item Bağlayıcı betiği: en küçük yığın (stack) 0x1000.
+\end{itemize}
+
+\section{Güvenlik Özellikleri}
+
+\begin{enumerate}
+  \item Açılışta PWM çıkışları kapalıdır (MOE = 0). Motor yalnızca GUI'den
+        başlatma komutu (MOTOR\_START) gönderildiğinde çalışır.
+  \item Başlatma komutunda önce akım ofsetleri ölçülür, ardından çıkışlar
+        açılır.
+  \item Aşırı akım koruması (yazılım): $|I_a|$, $|I_b|$ veya $|I_c|$ 25 A'i
+        aşarsa çıkışlar anında kapanır ve motor hata durumuna geçer (bit0).
+        Hata, GUI'den ``Hatayı Temizle'' ile temizlenir.
+  \item Acil durdurma (E\_STOP): çıkışlar anında kapanır.
+  \item Durdurma (MOTOR\_STOP): RAMP/RUN'da hız rampa ile sıfıra indirilir,
+        ardından çıkışlar kapanır. ALIGN'da çıkışlar hemen kapanır. FOC
+        kapalı çevrimde rampalı referans 300 rpm'e inince çıkışlar kapanır
+        (serbest duruş).
+  \item Motor durmuş veya hata durumundayken çıkışlar her kontrol döngüsünde
+        kapalı tutulur.
+  \item NMI, HardFault, MemManage, BusFault, UsageFault ve Error\_Handler
+        durumlarında çıkışlar kapatılır.
+  \item Kontrol kesmesi 33,33 \textmu s'yi aşarsa, ADC sonuçları zamanında
+        hazır değilse veya ADC overrun olursa uyarı bayrağı (bit2) kalkar
+        (motor durdurulmaz).
+  \item Bağlantı kopması: GUI her 200 ms'de bir HEARTBEAT komutu gönderir.
+        Motor çalışırken 1 s boyunca geçerli bir komut gelmezse çıkışlar
+        anında kapanır ve motor hata durumuna geçer (bit3). Ana döngü takılırsa
+        aynı kontrol 1,5 s'de kontrol kesmesinden de yapılır.
+  \item Saat arızası (CSS): çıkışlar kapatılır, TIM8, ADC kesmesi ve UART
+        durdurulur, kart resetlenir. Kart açılışta hata durumunda başlar ve
+        GUI'de saat arızası gösterilir (bit1). Hata, ``Hatayı Temizle'' ile
+        temizlenir.
+  \item Gözlemci kaybı (yalnızca FOC, bit4): devir ve kapalı çevrimde
+        gözlemci/PLL tutarsız olursa çıkışlar kapanır ve motor hata durumuna
+        geçer (Bölüm~\ref{sec:foc_koruma}).
+\end{enumerate}
+
+\clearpage
+\section{Open Loop Modu}
+
+\texttt{CONTROL\_TYPE} = 0 (Bölüm~5). Akımlar kontrolde kullanılmaz.
+
+\subsection*{Parametreler}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Parametre & Kod & Değer \\
+\midrule
+Kutup çifti sayısı $p$     & \texttt{POLE\_PAIRS}       & 4 \\
+V/f katsayısı             & \texttt{K\_VF}             & 0,0955 V/(rad/s) \\
+Sıfır hız gerilimi        & \texttt{V\_BOOST}          & 0,5 V \\
+V/f yasası tavanı         & \texttt{V\_MAX}            & 300 V \\
+Uygulanan genlik tavanı   & \texttt{V\_VF\_MAX}        & $\min(V_{MAX}, V_{LIM}) = 152{,}13$ V \\
+Hizalama gerilimi ($V_d$) & \texttt{V\_ALIGN}          & 10 V \\
+Hizalama 1. adım, $\theta_e = -90^\circ$ & \texttt{T\_ALIGN1\_S} & 0,5 s \\
+Hizalama 2. adım, $\theta_e = 0^\circ$   & \texttt{T\_ALIGN2\_S} & 1,5 s \\
+DC bara gerilimi          & \texttt{VDC}               & 310 V \\
+Modülasyon indeksi sınırı & \texttt{M\_MAX}            & 0,85 \\
+Kontrol frekansı          & \texttt{CONTROL\_RATE}     & 30\,003,53 Hz ($\Delta t = 33{,}329$ \textmu s) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{Durum Sırası}
+
+\begin{center}
+\begin{tikzpicture}[
+    font=\small,
+    >={Stealth[length=2mm]},
+    st/.style={draw, thick, rounded corners=2pt, minimum height=0.8cm,
+               inner sep=4pt, align=center},
+    lbl/.style={font=\scriptsize, align=center},
+  ]
+  \node[st] (s0) {STOPPED};
+  \node[st, right=2.5cm of s0] (s1) {Ofset ölçümü\\(MOE = 0)};
+  \node[st, right=0.8cm of s1] (s2) {ALIGN\\(2 adım, 2 s)};
+  \node[st, right=0.8cm of s2] (s3) {RAMP};
+  \node[st, right=0.8cm of s3] (s4) {RUN};
+  \draw[->] (s0) -- node[lbl, above] {MOTOR\_START} (s1);
+  \draw[->] (s1) -- (s2);
+  \draw[->] (s2) -- (s3);
+  \draw[->] (s3) -- (s4);
+
+  \node[st, below=0.9cm of s0.south west, anchor=north west] (t0) {RAMP / RUN};
+  \node[st, right=2.4cm of t0] (t1) {STOPPING};
+  \node[st, right=1.4cm of t1] (t2) {STOPPED};
+  \draw[->] (t0) -- node[lbl, above] {MOTOR\_STOP} (t1);
+  \draw[->] (t1) -- node[lbl, above] {$n = 0$} (t2);
+\end{tikzpicture}
+\end{center}
+
+\subsection*{Bilinen sınırlamalar}
+
+\begin{itemize}
+  \item 2 \textmu s dead time'ın A ekseninde ($\theta_e = 0$) oluşturduğu
+        gerilim hatası $\tfrac{4}{3} V_{DC}\, t_d\, f_{PWM} \approx 12{,}4$~V,
+        $V_{ALIGN} = 10$ V'tan büyüktür; hizalama akımı $\approx 0$ olabilir.
+  \item V/f yasasında kararlılaştırıcı geri besleme yoktur.
+\end{itemize}
+
+\begin{landscape}
+\begin{figure}[p]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+    font=\small,
+    >={Stealth[length=2.2mm]},
+    blk/.style={draw, thick, rounded corners=1pt, align=center,
+                minimum height=1.25cm, inner sep=3pt, fill=white},
+    hw/.style={blk, fill=hwfill},
+    lbl/.style={font=\footnotesize, inner sep=1.5pt},
+    cur/.style={->, dashed},
+  ]
+  % ── Referans zinciri ────────────────────────────────────────────
+  \node[hw, minimum width=3.2cm] (gui) at (2.5,5.7)
+      {GUI\\SET\_SPEED [rpm]\\SET\_RAMP [rpm/s]};
+  \node[blk, minimum width=3.0cm] (ramp) at (2.5,0)
+      {Hız rampası\\eğim: SET\_RAMP\\hedef: SET\_SPEED\\(STOPPING: 0)};
+  \node[blk, minimum width=2.3cm] (wm) at (6.85,0)
+      {$\omega_m = n \cdot \frac{2\pi}{60}$};
+  \node[blk, minimum width=1.4cm] (pp) at (9.5,0)
+      {$\times p$\\$p = 4$};
+  \node[blk, anchor=west] (int) at (11.2,0)
+      {$\theta_e \mathrel{+}= \omega_e\,\Delta t$\\$\Delta t = 33{,}329$ \textmu s\\$[0,\,2\pi)$ aralığına sarma};
+  \node[blk, anchor=west] (vf) at (11.2,-2.7)
+      {V/f\\$V = K_{VF}\,|\omega_e| + V_{BOOST}$\\$V \le \min(V_{MAX}, V_{LIM})$\\$V_d = 0,\ V_q = V$};
+  \node[font=\scriptsize, align=left, anchor=north west] at (vf.south west)
+      {$K_{VF} = 0{,}0955$ V/(rad/s)\\$V_{BOOST} = 0{,}5$ V\\$V_{MAX} = 300$ V, $V_{LIM} = 152{,}13$ V};
+  \node[blk, anchor=west] (align) at (11.2,2.7)
+      {ALIGN\\1. adım: $\theta_e = -90^\circ$ (0,5 s)\\2. adım: $\theta_e = 0^\circ$ (1,5 s)\\$V_d = V_{ALIGN} = 10$ V, $V_q = 0$};
+
+  \draw[->] (gui) -- (ramp);
+  \draw[->] (ramp) -- node[lbl, above] {$n$} node[lbl, below] {[rpm]} (wm);
+  \draw[->] (wm) -- node[lbl, above] {$\omega_m$} (pp);
+  \draw (pp) -- node[lbl, above] {$\omega_e$} (10.6,0);
+  \draw[->] (10.6,0) -- (int);
+  \coordinate (br) at (10.6,0);
+  \fill (br) circle (1.6pt);
+  \draw[->] (br) |- (vf.west);
+
+  % ── Seçici ──────────────────────────────────────────────────────
+  \coordinate (cA) at (17.3,1.3);   % ALIGN
+  \coordinate (cB) at (17.3,-1.3);  % V/f
+  \coordinate (pv) at (18.6,0);
+  \coordinate (jB) at (16.4,-1.3);
+  \draw (align.east) -| (16.4,1.3);
+  \draw[->] (16.4,1.3) -- (cA);
+  \draw (int.east) -- node[lbl, above] {$\theta_e$} (16.4,0) -- (jB);
+  \draw (vf.east) -- node[lbl, above] {$V_d, V_q$} (16.4,-2.7) -- (jB);
+  \fill (jB) circle (1.6pt);
+  \draw[->] (jB) -- (cB);
+  \foreach \c in {cA,cB,pv} \fill (\c) circle (2pt);
+  \draw[very thick] (pv) -- (17.4,-1.2);
+  \node[lbl, anchor=south west, yshift=1pt] at (16.45,1.3) {ALIGN};
+  \node[lbl, anchor=north west, align=left] at (17.2,-1.45) {RAMP / RUN /\\STOPPING};
+  \node[lbl, anchor=south, align=center] at (18.6,0.3) {Seçici\\(motor durumu)};
+
+  % ── Modülasyon zinciri ──────────────────────────────────────────
+  \node[blk, minimum width=3.6cm] (park) at (22.4,0)
+      {Ters Park ($\theta_e$)\\$dq \to \alpha\beta$};
+  \node[blk, minimum width=3.6cm] (clarke) at (22.4,-1.75)
+      {Ters Clarke\\$\alpha\beta \to abc$};
+  \node[blk, minimum width=3.6cm] (zs) at (22.4,-3.5)
+      {Min-max sıfır bileşen\\$v_0 = -\frac{1}{2}(v_{max} + v_{min})$};
+  \node[blk, minimum width=3.6cm] (norm) at (22.4,-5.25)
+      {$m_x = \frac{v_x + v_0}{V_{DC}/2}$\\$V_{DC} = 310$ V};
+  \node[blk, minimum width=3.6cm] (ccr) at (22.4,-7.0)
+      {CCR1..3 $= \frac{ARR}{2}(1 + m_x)$\\$m_x \in [-1,\,1]$, ARR = 5666\\CCR $\in [170,\,5496]$};
+  \draw[->] (pv) -- node[lbl, below, pos=0.45] {$V_d, V_q, \theta_e$} (park);
+  \draw[->] (park) -- node[lbl, right] {$v_\alpha, v_\beta$} (clarke);
+  \draw[->] (clarke) -- node[lbl, right] {$v_a, v_b, v_c$} (zs);
+  \draw[->] (zs) -- (norm);
+  \draw[->] (norm) -- node[lbl, right] {$m_a, m_b, m_c$} (ccr);
+
+  % ── Güç katı ────────────────────────────────────────────────────
+  \node[hw] (tim) at (27.4,-7.0)
+      {TIM8\\15\,001,76 Hz, merkez hizalı\\dead time 2 \textmu s};
+  \node[hw, minimum width=2.2cm] (inv) at (31.0,-7.0)
+      {IGBT\\inverter};
+  \node[hw, circle, minimum width=1.5cm] (mot) at (31.0,-9.8) {Motor};
+  \draw[->] (ccr) -- (tim);
+  \draw[->] (tim) -- (inv);
+  \draw[->] (inv) -- node[lbl, right] {$a, b, c$} (mot);
+
+  % ── Akım yolu (kontrolde kullanılmaz) ──────────────────────────
+  \node[hw, minimum width=3.4cm] (adc) at (27.4,-9.8)
+      {LEM + ADC1..4\\$I_a, I_b, I_c$, VREF\\16 örnek ortalaması};
+  \node[blk, minimum width=3.4cm] (ical) at (22.4,-9.8)
+      {Akım hesaplama\\(ofset düzeltmeli)};
+  \node[blk, minimum width=3.4cm] (oc) at (15.6,-9.8)
+      {Aşırı akım koruması\\$|I_a|, |I_b|, |I_c| > 25$ A};
+  \node[hw, minimum width=3.2cm] (gst) at (2.5,-11.6)
+      {GUI\\akım grafiği};
+  \draw[cur] (mot) -- (adc);
+  \draw[cur] (adc) -- (ical);
+  \draw[cur] (ical) -- (oc);
+  \coordinate (jI) at (19.0,-9.8);
+  \fill (jI) circle (1.6pt);
+  \draw[cur] (jI) |- node[lbl, above, pos=0.75] {STREAM ($I_a, I_b, I_c$)} (gst);
+  \draw[cur] (oc.north) -- (15.6,-8.25) -| (tim.south);
+  \node[lbl, anchor=south west] at (15.7,-8.25) {MOE = 0, FAULT};
+  \node[font=\footnotesize\itshape, align=center] at (7.0,-8.6)
+      {Akımlar kontrol döngüsünde kullanılmaz (açık çevrim).\\
+       Yalnızca koruma ve GUI'ye akış içindir.};
+
+  % ── Döngü hızı ──────────────────────────────────────────────────
+  \node[draw, dashed, rounded corners=4pt, inner sep=0.35cm,
+        fit=(ramp)(align)(vf)(park)(ccr)(ical)(oc)] (isr) {};
+  \node[font=\small\bfseries, anchor=south east] at (isr.north east)
+      {ADC kesmesi, 30\,003,53 Hz};
+\end{tikzpicture}%
+}
+\caption{Open loop (V/f) kontrol blok diyagramı.}
+\end{figure}
+\end{landscape}
+
+% ====================================================================
+\section{FOC Modu (enkodersiz)}
+\label{sec:foc}
+
+\texttt{CONTROL\_TYPE} = 1. Rotor açısı ve hızı aktif akı gözlemcisi
+(Ortega) ve PLL ile kestirilir. Her kontrol kesmesinde sırasıyla:
+
+\begin{enumerate}
+  \item Clarke (genlik korumalı): $i_\alpha$, $i_\beta$.
+  \item Gözlemci, biten $[t_{k-1}, t_k]$ aralığı için güncellenir.
+  \item PLL: $\varepsilon$, $\hat\omega_e$; ölçülen akımlar $\hat\theta$
+        çerçevesine taşınır.
+  \item Başlatma sırası; kontrol açısı $\theta_c$ ve akım referansları.
+  \item Ölçülen $i_d$, $i_q$ ($\theta_c$ çerçevesinde).
+  \item $d/q$ akım PI'ları, dekuplaj, gerilim vektörü sınırı, anti-windup.
+  \item Ters Park, (kapalı çevrimde) HCA toplamı, min-max SVPWM, CCR yazımı.
+  \item Gözlemci/PLL belleği; $\hat\theta_{k+1} = \hat\theta_k + \Delta t\,\hat\omega_e$.
+  \item Gözlemci kaybı izleyicisi (devir ve kapalı çevrim).
+\end{enumerate}
+
+\subsection*{Gözlemci ve PLL}
+
+\begin{align*}
+  \hat x_k &= \hat x_{k-1} + \Delta t\Big[\,v^{\mathrm{uyg}}_{k-2}
+     - \hat R_s\,\tfrac{1}{2}(i_{k-1} + i_k)
+     + \tfrac{\gamma}{2}\,\hat\eta_{k-1}\big(\psi_{a,\mathrm{ref}}^2 - |\hat\eta_{k-1}|^2\big)\Big] \\
+  \hat\eta_k &= \hat x_k - \hat L_q\, i_k, \qquad
+  \psi_{a,\mathrm{ref}} = \hat\psi_m + (\hat L_d - \hat L_q)\,\hat i_{d,k-1}, \qquad
+  \theta_{obs} = \operatorname{atan2}(\hat\eta_\beta, \hat\eta_\alpha) \\
+  \varepsilon &= (\hat\eta_\beta\cos\hat\theta - \hat\eta_\alpha\sin\hat\theta)/|\hat\eta|
+     = \sin(\theta_{obs} - \hat\theta), \qquad
+  \hat\omega_e = K_{p}\,\varepsilon + \textstyle\sum K_{i}\,\varepsilon\,\Delta t, \qquad
+  \hat\omega_m = \hat\omega_e / p
+\end{align*}
+
+\begin{itemize}
+  \item Başlangıç: ilk ALIGN tikinde $\hat x = (\hat\psi_m, 0) + \hat L_q\, i_{\alpha\beta}$
+        (açı tahmini 0); sonra sıfırlanmaz.
+  \item Gerilim girişi $v^{\mathrm{uyg}}_{k-2}$: iki tik önce yazılan
+        CCR'lerden geri hesaplanan $\alpha\beta$ gerilimi,
+        $v_x = (2\,\mathrm{CCR}_x/\mathrm{ARR} - 1)\,V_{DC}/2$, ardından Clarke.
+        CCR önyüklemesi nedeniyle $[t_{k-1}, t_k]$ aralığında uygulanan
+        gerilim $k-2$ tikinde yazılandır (\texttt{OBS\_V\_DELAY\_TICKS} = 2).
+  \item $|\hat\eta| \le 10^{-3}$ Wb ise $\varepsilon = 0$; $\varepsilon$
+        $\pm 1$'e kırpılır. PLL integratörü ve $\hat\omega_e$
+        $\pm 2\pi \cdot 1000$ rad/s'ye kırpılır.
+  \item \texttt{ANGLE\_MATH} = 1: atan2 CORDIC'te; $\hat\eta$ 4 ile
+        ölçeklenir, eksen başına $\pm 0{,}7$'ye kırpılır.
+\end{itemize}
+
+\subsection*{Akım ve hız döngüleri}
+
+\begin{itemize}
+  \item Akım PI (paralel): $u = K_p e + I$, $I \mathrel{+}= \Delta t\,K_i e$;
+        integratör volt cinsindendir.
+  \item Dekuplaj (yalnızca kapalı çevrim):
+        $v_d = u_d - \hat\omega_e L_q i_q$,
+        $v_q = u_q + \hat\omega_e (L_d i_d + \psi_m)$; ölçülen $i_d$, $i_q$
+        ($\hat\theta$ çerçevesi) kullanılır.
+  \item Gerilim vektörü sınırı: $|v_{dq}| \le V_{LIM} = M_{MAX} V_{DC}/\sqrt{3} = 152{,}13$ V,
+        orantılı ölçekleme (açı korunur).
+  \item Anti-windup (kıskaç): sınır etkinken bir eksenin $K_i e$ artışı o
+        eksenin sınırsız çıkışıyla aynı işaretliyse o eksenin integratörü
+        tutulur.
+  \item Hız PI: $e = \omega^* - \hat\omega_m$, $u = K_p e + I$,
+        $u_{sat} = \mathrm{sat}_{\pm 6{,}5\,\mathrm{A}}(u)$,
+        $I \mathrel{+}= \Delta t\,(K_i e + K_b(u_{sat} - u))$;
+        $i_q^* = u_{sat}$.
+  \item MTPA: $i_d^* = k - \sqrt{k^2 + i_q^{*2}}$,
+        $k = \psi_m / (2(L_q - L_d)) = 12{,}375$ A.
+  \item Kontrolcü modeli: $R_s = 3{,}1~\Omega$, $L_d = 15{,}7$ mH,
+        $L_q = 19{,}7$ mH, $\psi_m = 0{,}099$ Wb, $p = 4$.
+\end{itemize}
+
+\begin{landscape}
+\begin{figure}[p]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+    font=\small,
+    >={Stealth[length=2.2mm]},
+    blk/.style={draw, thick, rounded corners=1pt, align=center,
+                minimum height=1.25cm, inner sep=3pt, fill=white},
+    hw/.style={blk, fill=hwfill},
+    sum/.style={draw, thick, circle, minimum size=5mm, inner sep=0pt, fill=white},
+    lbl/.style={font=\footnotesize, inner sep=1.5pt},
+  ]
+  % ── Üst sıra: hız ve akım döngüleri ─────────────────────────────
+  \node[hw, minimum width=3.0cm] (gui) at (1.8,6.6)
+      {GUI\\SET\_SPEED, SET\_RAMP};
+  \node[blk, minimum width=3.0cm] (ramp) at (1.8,0)
+      {Hız rampası\\(STOPPING: 0)};
+  \node[blk] (floor) at (5.5,0)
+      {Alt sınır\\(kapalı çevrim)\\$|n^*| \ge 240$ rpm};
+  \node[sum] (ssum) at (8.0,0) {};
+  \node[blk] (spi) at (10.6,0)
+      {Hız PI\\$K_p = 0{,}14206$\\$K_i = 2{,}1430$\\$K_b = 12{,}2$, $\pm 6{,}5$ A};
+  \node[blk, minimum height=3.4cm] (mtpa) at (14.3,0)
+      {MTPA\\$i_d^* = k - \sqrt{k^2 + i_q^{*2}}$\\$k = 12{,}375$ A\\[2pt]devirde\\50 ms karışım};
+  \node[sum] (sd) at (17.9,1.2) {};
+  \node[sum] (sq) at (16.6,-1.2) {};
+  \node[blk] (pid) at (20.3,1.2)
+      {$d$ akım PI\\$K_p = 118{,}375$\\$K_i = 23\,373{,}45$};
+  \node[blk] (piq) at (20.3,-1.2)
+      {$q$ akım PI\\$K_p = 148{,}535$\\$K_i = 23\,373{,}45$};
+  \node[sum] (fd) at (22.8,1.2) {};
+  \node[sum] (fq) at (22.8,-1.2) {};
+  \node[blk] (ff) at (23.0,4.0)
+      {Dekuplaj (kapalı çevrim)\\$-\hat\omega_e L_q i_q$\\$\hat\omega_e (L_d i_d + \psi_m)$};
+  \node[blk, minimum height=3.4cm] (lim) at (26.3,0)
+      {Gerilim\\sınırı\\$|v_{dq}| \le$\\$152{,}13$ V\\orantılı\\+ anti-windup};
+  \node[blk, minimum height=3.4cm] (ipark) at (29.0,0)
+      {Ters\\Park\\($\theta_c$)};
+  \node[sum] (sab) at (31.2,0) {};
+  \node[blk, minimum height=3.4cm] (svm) at (34.0,0)
+      {min-max\\SVPWM\\$\frac{2}{V_{DC}}$\\CCR1..3};
+
+  \node[hw] (tim) at (38.6,0) {TIM8\\15\,001,76 Hz\\dead time 2 \textmu s};
+  \node[hw, minimum width=2.2cm] (inv) at (38.6,-3.6) {IGBT\\inverter};
+  \node[hw, circle, minimum width=1.5cm] (mot) at (38.6,-7.4) {Motor};
+  \node[hw] (adc) at (38.6,-11.6) {LEM + ADC1..4\\16 örnek ortalaması};
+
+  % ── Alt sıra: ölçüm ─────────────────────────────────────────────
+  \node[blk] (ical) at (31.6,-11.6)
+      {Akım hesaplama\\ofset + VREF\\aşırı akım 25 A};
+  \node[blk] (clarke) at (25.4,-11.6) {Clarke\\$abc \to \alpha\beta$};
+  \node[blk, minimum width=2.4cm] (park) at (17.25,-11.6) {Park ($\theta_c$)\\$\alpha\beta \to dq$};
+
+  % ── Gözlemci ───────────────────────────────────────────────────
+  \node[blk] (vrec) at (34.0,-7.6)
+      {CCR'den geri hesaplanan\\$v_{\alpha\beta}$, 2 tik önceki\\(CCR önyükleme)};
+  \node[blk] (obs) at (25.4,-7.6)
+      {Aktif akı gözlemcisi\\(Ortega), $\gamma = 2{,}5\cdot 10^4$\\$\theta_{obs} = \operatorname{atan2}(\hat\eta_\beta, \hat\eta_\alpha)$};
+  \node[blk] (pll) at (11.4,-7.6)
+      {PLL\\$K_p = 502{,}65$\\$K_i = 63\,165{,}47$};
+  \node[blk] (wdiv) at (8.0,-7.6) {$\hat\omega_m = \hat\omega_e / p$};
+  \node[blk] (seq) at (11.4,-3.9)
+      {Başlatma sırası (\texttt{foc\_phase})\\ALIGN: $\theta_c = -90^\circ / 0^\circ$\\I/f: $\theta_c = \theta_f$\\kapalı çevrim: $\theta_c = \hat\theta$};
+  \node[blk] (mon) at (8.0,-11.6)
+      {Gözlemci kaybı izleyici\\$\to$ FAULT bit4, MOE = 0};
+
+  % ── İleri yol ──────────────────────────────────────────────────
+  \draw[->] (gui) -- (ramp);
+  \draw[->] (ramp) -- node[lbl, above] {$n^*$} (floor);
+  \draw[->] (floor) -- node[lbl, above, pos=0.35] {$\omega^*$} (ssum);
+  \draw[->] (ssum) -- (spi);
+  \draw[->] (spi) -- node[lbl, above] {$i_q^*$} (mtpa);
+  \draw[->] (mtpa.east |- sd) -- node[lbl, above, pos=0.4] {$i_d^*$} (sd);
+  \draw[->] (mtpa.east |- sq) -- node[lbl, above, pos=0.35] {$i_q^*$} (sq);
+  \draw[->] (sd) -- (pid);
+  \draw[->] (sq) -- (piq);
+  \draw[->] (pid) -- node[lbl, above] {$u_d$} (fd);
+  \draw[->] (piq) -- node[lbl, above] {$u_q$} (fq);
+  \draw[->] (ff.south -| fd) -- (fd);
+  \node[lbl, anchor=east, align=right] at (ff.west) {$\hat\omega_e$,\\ölçülen $i_d$, $i_q$};
+  \draw[->] (fd.east) -- node[lbl, above, pos=0.78] {$v_d$} (fd.east -| lim.west);
+  \draw[->] (fq.east) -- node[lbl, above, pos=0.78] {$v_q$} (fq.east -| lim.west);
+  \draw[->, preaction={draw, white, line width=3pt, shorten >=2pt}] (ff.south -| 24.0,0) -- (24.0,-0.5) -- (22.8,-0.5) -- (fq.north);
+  \draw[->] (lim) -- (ipark);
+  \draw[->] (ipark) -- node[lbl, above, pos=0.45] {$v_{\alpha\beta}$} (sab);
+  \node[lbl, above left] at (sab.west) {$+$};
+  \draw[->] (sab) -- (svm);
+  \draw[->, dashed] (31.2,3.4) -- node[lbl, right, align=left, pos=0.3] {$u_{\alpha\beta}$ (HCA,\\Bölüm~\ref{sec:hca})} (sab.north);
+  \draw[->] (svm) -- (tim);
+  \draw[->] (tim) -- (inv);
+  \draw[->] (inv) -- node[lbl, right] {$a, b, c$} (mot);
+  \draw[->] (mot) -- (adc);
+  \draw[->] (adc) -- node[lbl, above] {kodlar} (ical);
+  \draw[->] (ical) -- node[lbl, above] {$i_a, i_b, i_c$} (clarke);
+  \draw[->] (clarke) -- node[lbl, above, pos=0.3] {$i_\alpha, i_\beta$} (park);
+  \draw[->] (clarke) -- node[lbl, right] {$i_{\alpha\beta}$} (obs);
+  % gözlemci yolu
+  \draw[->] (svm.south) -- node[lbl, right, pos=0.5] {CCR1..3} (vrec.north);
+  \draw[->] (vrec) -- node[lbl, above] {$v^{\mathrm{uyg}}_{k-2}$} (obs);
+  \draw[->] (obs) -- node[lbl, above, pos=0.3] {$\hat\eta_{\alpha\beta}$, $\theta_{obs}$} (pll);
+  \draw[->] (pll) -- node[lbl, above] {$\hat\omega_e$} (wdiv);
+  \draw[->] (wdiv) -- node[lbl, right, pos=0.8] {$\hat\omega_m$} (ssum.south);
+  \node[lbl, below left] at (ssum.south) {$-$};
+  \draw[->] (pll) -- node[lbl, right] {$\hat\theta$} (seq);
+  \draw[->] ($(seq.east)+(0,0.3)$) -| node[lbl, above, pos=0.3] {$\theta_c$} ($(ipark.south)+(-0.4,0)$);
+  \coordinate (thb) at ($(seq.east)+(0.8,0.3)$);
+  \fill (thb) circle (1.6pt);
+  \draw[->] (thb) |- (park.west);
+  \draw[->, dashed] (seq.north) |- node[lbl, above, pos=0.75] {ALIGN, I/f: $i_d^*, i_q^*$} ($(mtpa.south)+(0,-0.6)$) -- (mtpa.south);
+  \draw[->] (pll.south) |- node[lbl, right, pos=0.3] {$\varepsilon$, $|\hat\eta|$, $\hat\omega_m$} (mon.east);
+
+  % ölçülen dq akımları
+  \draw[->, preaction={draw, white, line width=3pt, shorten >=2pt}] (park.north -| sd) -- node[lbl, right, pos=0.06] {$i_d$} (sd.south);
+  \node[lbl, below right] at (sd.south) {$-$};
+  \draw[->, preaction={draw, white, line width=3pt, shorten >=2pt}] (park.north -| sq) -- node[lbl, left, pos=0.06] {$i_q$} (sq.south);
+  \node[lbl, below left] at (sq.south) {$-$};
+  % ── Döngü hızı ──────────────────────────────────────────────────
+  \node[draw, dashed, rounded corners=4pt, inner sep=0.35cm,
+        fit=(ramp)(ff)(svm)(ical)(mon)(vrec)] (isr) {};
+  \node[font=\small\bfseries, anchor=south east] at (isr.north east)
+      {ADC kesmesi, 30\,003,53 Hz};
+\end{tikzpicture}%
+}
+\caption{Enkodersiz FOC blok diyagramı. Gözlemcinin gerilim girişi, iki tik
+önce yazılan CCR'lerden geri hesaplanan $v_{\alpha\beta}$'dir.}
+\label{fig:foc}
+\end{figure}
+\end{landscape}
+
+\subsection*{Başlatma sırası}
+
+\begin{center}
+\begin{tikzpicture}[
+    font=\small,
+    >={Stealth[length=2mm]},
+    st/.style={draw, thick, rounded corners=2pt, minimum height=0.9cm,
+               inner sep=4pt, align=center},
+    lbl/.style={font=\scriptsize, align=center},
+  ]
+  \node[st] (a1) {ALIGN 1\\$-90^\circ$, 0,5 s};
+  \node[st, right=0.6cm of a1] (a2) {ALIGN 2\\$0^\circ$, 1,5 s};
+  \node[st, right=0.6cm of a2] (if) {I/f\\$\theta_f$, 3 A};
+  \node[st, right=1.6cm of if] (ho) {Devir\\50 ms};
+  \node[st, right=0.6cm of ho] (cl) {Kapalı\\çevrim};
+  \draw[->] (a1) -- (a2);
+  \draw[->] (a2) -- (if);
+  \draw[->] (if) -- node[lbl, above] {$|n^*| \ge$\\300 rpm} (ho);
+  \draw[->] (ho) -- (cl);
+\end{tikzpicture}
+\end{center}
+
+\begin{enumerate}
+  \item \textbf{ALIGN} (motor durumu ALIGN, 2 adım): yalnızca $d$ akım PI;
+        $i_d^*$ 20 ms'de $0 \to I_{ALIGN} = 3$ A; $v_q = 0$ ($q$ integratörü
+        0'da tutulur). $\theta_c = -90^\circ$ (0,5 s), sonra $0^\circ$ (1,5 s).
+        Gözlemci ilk ALIGN tikinden itibaren çalışır.
+  \item \textbf{I/f}: ilk tikte iki akım-PI integratörü $\theta_f$ çerçevesine
+        $+90^\circ$ döndürülür. $\theta_f(0) = -90^\circ$,
+        $\theta_f \mathrel{+}= \Delta t\, p\, \omega^*$ ($\omega^*$: rampalı
+        referans). $i_d^* = 0$, $i_q^* = I_{IF} = 3$ A; dekuplaj kapalı.
+  \item \textbf{Devir}: $|n^*| \ge 300$ rpm olan ilk tikte
+        $\Delta = \theta_f - \hat\theta$ ($\pm\pi$'ye sarılı).
+        \begin{itemize}
+          \item İki akım-PI integratörü $\Delta$ ile $\hat\theta$ çerçevesine
+                döndürülür (integratörler volt, $K_{i,d} = K_{i,q}$).
+          \item Açılan dekuplaj terimi integratörlerden çıkarılır; $v^*$
+                sürekli kalır.
+          \item I/f akım referansı $(0, I_{IF})$ $\hat\theta$ çerçevesine
+                taşınır: $i_{d,h} = -I_{IF}\sin\Delta$,
+                $i_{q,h} = I_{IF}\cos\Delta$.
+          \item Hız-PI integratörü $= i_{q,h} - K_{p,s}(\omega^* - \hat\omega_m)$;
+                çıkış bu tikte $i_{q,h}$ olur.
+          \item Yön $n^*$'ın işaretiyle sabitlenir.
+          \item $i_d^*$, $T_{HANDOVER} = 50$ ms boyunca $i_{d,h}$'den MTPA'ya
+                yükseltilmiş kosinüsle geçer: $w = \tfrac{1}{2}(1 - \cos(\pi t / T_{HANDOVER}))$.
+        \end{itemize}
+        Devir yalnızca hız referansıyla tetiklenir; gözlemci kilidine bağlı
+        değildir.
+  \item \textbf{Kapalı çevrim}: $\theta_c = \hat\theta$; hız PI, MTPA, dekuplaj
+        ve (istenirse) HCA.
+\end{enumerate}
+
+\subsection*{Ayar bloğu (\texttt{main.c})}
+
+\begin{center}
+\small
+\begin{tabular}{@{}llL{6.8cm}@{}}
+\toprule
+Kod & Değer & Açıklama \\
+\midrule
+\texttt{RS\_HAT}, \texttt{LD\_HAT}, \texttt{LQ\_HAT} & 3,1 $\Omega$; 15,7 mH; 19,7 mH & Gözlemci modeli \\
+\texttt{PSIM\_HAT}      & 0,099 Wb & Gözlemci modeli \\
+\texttt{OBS\_GAMMA}     & $2{,}5 \cdot 10^4$ 1/(Wb$^2$s) & $\lambda = \gamma\psi_m^2 = 245$ rad/s \\
+\texttt{OBS\_V\_DELAY\_TICKS} & 2 & Gözlemci gerilim girişinin yaşı [tik] \\
+\texttt{PLL\_KP}        & 502,6548 rad/s & $2\zeta\omega_n$, $\omega_n = 2\pi \cdot 40$ Hz, $\zeta = 1$ \\
+\texttt{PLL\_KI}        & 63\,165,47 rad/s$^2$ & $\omega_n^2$ \\
+\texttt{OBS\_FLUX\_LO} / \texttt{\_HI} & 0,5 / 1,5 & $|\hat\eta|/\psi_{a,\mathrm{ref}}$ sınırları \\
+\texttt{OBS\_EPS\_LIM}  & 0,5 & $|\varepsilon|$ sınırı \\
+\texttt{OBS\_T\_PERSIST} & 20 ms & $|\varepsilon|$ sınır aşım süresi \\
+\texttt{KP\_D} / \texttt{KP\_Q} & 118,375 / 148,535 V/A & Akım PI \\
+\texttt{KI\_D} = \texttt{KI\_Q} & 23\,373,45 V/(A\,s) & Akım PI \\
+\texttt{M\_MAX}         & 0,85 & Modülasyon indeksi sınırı \\
+\texttt{V\_LIM}         & 152,13 V & $M_{MAX} V_{DC}/\sqrt{3}$ \\
+\texttt{KP\_S}          & 0,14206 A\,s/rad & Hız PI \\
+\texttt{KI\_S}          & 2,1430 A/rad & Hız PI \\
+\texttt{KB\_S}          & 12,2 1/s & Geri hesaplama anti-windup \\
+\texttt{I\_MAX}         & 6,5 A & Hız-PI çıkış sınırı \\
+\texttt{I\_ALIGN}, \texttt{T\_ALIGN\_RISE\_S} & 3 A, 20 ms & Hizalama akımı ve rampası \\
+\texttt{ALIGN\_Q\_OPEN} & 1 & Hizalamada $v_q = 0$ \\
+\texttt{I\_IF}, \texttt{THETA\_IF0} & 3 A, $-90^\circ$ & I/f akımı ve başlangıç açısı \\
+\texttt{N\_HANDOVER\_RPM} & 300 rpm & Devir eşiği \\
+\texttt{T\_HANDOVER\_S} & 50 ms & $i_d$ karışım süresi \\
+\texttt{N\_CL\_MIN\_RPM} & 240 rpm & Kapalı çevrim hız referansı alt sınırı ($0{,}8 \cdot 300$) \\
+\texttt{N\_COAST\_RPM}  & 300 rpm & STOPPING'de serbest duruş eşiği \\
+\texttt{OBS\_SPEED\_ERR\_RPM} / \texttt{\_MS} & 400 rpm / 100 ms & Hız tutarlılık kontrolü \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{Korumalar}
+\label{sec:foc_koruma}
+
+\begin{itemize}
+  \item \textbf{Gözlemci kaybı (bit4)}, devir ve kapalı çevrimde:
+        $|\hat\eta|/\psi_{a,\mathrm{ref}} < 0{,}5$ veya $> 1{,}5$ (anında);
+        $|\varepsilon| > 0{,}5$, 20 ms'den uzun;
+        $|\hat\omega_m - \omega^*| > 400$ rpm, 100 ms'den uzun.
+        Sonuç: MOE = 0, FAULT.
+  \item \textbf{Kapalı çevrim hız alt sınırı}: $|n^*| < 240$ rpm ise
+        $\omega^*$, devirde sabitlenen yönde 240 rpm'de tutulur.
+  \item \textbf{STOPPING}: kapalı çevrimde rampalı referans $\le 300$ rpm
+        olunca MOE = 0, STOPPED (serbest duruş).
+  \item \textbf{Enkoder seçimi}: SET\_ANGLE\_SOURCE = 1 REJECTED ile
+        reddedilir (enkoder uygulanmamıştır).
+\end{itemize}
+
+% ====================================================================
+\section{FOC + HCA}
+\label{sec:hca}
+
+Ölü zamanın ürettiği akım harmoniklerini bastırmak için $\alpha$ ve $\beta$
+eksenlerinde birer skaler HCA çalışır (yalnızca FOC derlemesi, GUI'den
+SET\_HCA ile açılır).
+
+\begin{itemize}
+  \item Kütüphane: \texttt{hca\_lib.c} v2 (C kütüphanesi), \texttt{main.c}
+        içine \texttt{\#include} ile \texttt{-O2} derlenir.
+  \item \texttt{HCA\_Init}$(f_e,\ f_{PWM},\ 2,\ 8~\mathrm{V})$:
+        örnekleme $f_s = 2 f_{PWM} = 30\,003{,}53$ Hz, çıkış sınırı eksen
+        başına $\pm 8$ V.
+  \item Kanallar: 5, 7, 11, 13, 17, 19.\ harmonik; iki eksende aynı kazanç
+        tablosu.
+  \item Giriş $-i_\alpha$, $-i_\beta$ (ölçeklenmez). Çıkış ctl rampasıyla
+        çarpılır ve ters Park'tan (gerilim sınırından) sonra $v_\alpha$,
+        $v_\beta$'ya eklenir. Gözlemcinin gerilim girişi CCR'lerden geri
+        hesaplandığından HCA çıkışını içerir.
+  \item Yalnızca \texttt{foc\_phase} = 4 (kapalı çevrim, devir karışımı
+        bitmiş) iken çalışır; diğer fazlarda hemen bırakılır.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+    font=\small,
+    >={Stealth[length=2.2mm]},
+    blk/.style={draw, thick, rounded corners=1pt, align=center,
+                minimum height=1.25cm, inner sep=3pt, fill=white},
+    cblk/.style={blk, fill=black!8, double, double distance=1pt},
+    hw/.style={blk, fill=hwfill},
+    sum/.style={draw, thick, circle, minimum size=5mm, inner sep=0pt, fill=white},
+    lbl/.style={font=\footnotesize, inner sep=1.5pt},
+  ]
+  \node[blk] (lim) at (0,0) {Gerilim sınırı\\$|v_{dq}| \le 152{,}13$ V};
+  \node[blk] (ipark) at (4.0,0) {Ters Park\\($\hat\theta$)};
+  \node[sum] (sab) at (6.6,0) {};
+  \node[blk] (svm) at (9.4,0) {min-max SVPWM\\CCR1..3};
+  \node[hw] (tim) at (13.0,0) {TIM8};
+  \node[draw, thick, circle, minimum size=6mm, inner sep=0pt, fill=white] (mul) at (6.6,-1.8) {$\times$};
+  \node[cblk, minimum height=1.9cm] (hca) at (6.6,-4.2)
+      {HCA $\alpha$ ve HCA $\beta$\\C kütüphanesi \texttt{hca\_lib.c} v2\\$k$ = 5, 7, 11, 13, 17, 19\\çıkış $\pm 8$ V, $N_s$ ızgarası};
+  \node[blk] (neg) at (6.6,-7.0) {$\times(-1)$};
+  \node[blk] (en) at (1.0,-1.8)
+      {Devreye alma\\SET\_HCA = 1, RUN\\$|\omega^* - \hat\omega_m| \le 100$ rpm, 50 ms\\ctl rampası 20/s (giriş/çıkış)};
+  \node[blk] (fe) at (12.4,-4.2)
+      {$f_e = |n^*|\,p/60$\\$N_s = \mathrm{round}(f_s/f_e)$\\$f_e \leftarrow f_s/N_s$};
+  \node[blk] (init) at (12.4,-10.2)
+      {Ana döngü: \texttt{HCA\_Init}\\+ 6 \texttt{HCA\_Add\_Channel}\\(iki tutamaç)};
+
+  \draw[->] (lim) -- node[lbl, above] {$v_d, v_q$} (ipark);
+  \draw[->] (ipark) -- node[lbl, above] {$v_{\alpha\beta}$} (sab);
+  \node[lbl, above left] at (sab.west) {$+$};
+  \draw[->] (sab) -- (svm);
+  \draw[->] (svm) -- (tim);
+  \draw[->] (hca) -- node[lbl, right] {$u_{\alpha\beta}$} (mul);
+  \draw[->] (mul) -- (sab);
+  \node[lbl, below right] at (sab.south) {$+$};
+  \draw[->] (en) -- node[lbl, above] {ctl} (mul);
+  \draw[->] (neg) -- node[lbl, right] {$-i_\alpha, -i_\beta$} (hca);
+  \draw[<-] (neg.south) -- ++(0,-0.8) node[lbl, below] {$i_\alpha, i_\beta$ (Clarke)};
+  \draw[<-] (fe.north) -- ++(0,0.9) node[lbl, above] {$n^*$ (alt sınırlı)};
+  \draw[->] ($(fe.south)+(-0.5,0)$) -- node[lbl, left, align=right, pos=0.8] {\texttt{hca\_req\_fe},\\\texttt{hca\_req\_gen}} ($(init.north)+(-0.5,0)$);
+  \draw[<-] ($(fe.south)+(0.5,0)$) -- node[lbl, right, align=left, pos=0.8] {\texttt{hca\_inited\_fe},\\\texttt{hca\_done\_gen}} ($(init.north)+(0.5,0)$);
+  \draw[->] (init.west) -| node[lbl, below, pos=0.3] {hazır tutamaçlar} ($(hca.south)+(1.6,0)$);
+  \draw[->, dashed] (en.south) -- (1.0,-2.95) -- node[lbl, above, pos=0.8] {istek} (10.6,-2.95) |- (fe.west);
+
+  \node[draw, dashed, rounded corners=4pt, inner sep=0.3cm,
+        fit=(lim)(svm)(en)(hca)(neg)(fe)] (isr) {};
+  \node[font=\small\bfseries, anchor=south east] at (isr.north east)
+      {ADC kesmesi, 30\,003,53 Hz};
+\end{tikzpicture}%
+}
+\caption{FOC + HCA. Gri, çift çerçeveli blok C kütüphanesidir
+(\texttt{hca\_lib.c} v2). \texttt{HCA\_Init} kesmede değil ana döngüde
+çalışır.}
+\label{fig:hca}
+\end{figure}
+
+Şekil~\ref{fig:foc_hca}, HCA'nın enkodersiz FOC içindeki yerini gösterir.
+
+\begin{landscape}
+\begin{figure}[p]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+    font=\small,
+    >={Stealth[length=2.2mm]},
+    blk/.style={draw, thick, rounded corners=1pt, align=center,
+                minimum height=1.25cm, inner sep=3pt, fill=white},
+    hw/.style={blk, fill=hwfill},
+    sum/.style={draw, thick, circle, minimum size=5mm, inner sep=0pt, fill=white},
+    cblk/.style={blk, fill=black!8, double, double distance=1pt},
+    lbl/.style={font=\footnotesize, inner sep=1.5pt},
+    halo/.style={preaction={draw, white, line width=3pt, shorten >=2pt}},
+  ]
+  % ── Üst sıra: hız ve akım döngüleri ─────────────────────────────
+  \node[hw, minimum width=3.0cm] (gui) at (-2.9,0)
+      {GUI\\SET\_SPEED, SET\_RAMP};
+  \node[blk, minimum width=3.0cm] (ramp) at (1.8,0)
+      {Hız rampası\\(STOPPING: 0)};
+  \node[blk] (floor) at (5.5,0)
+      {Alt sınır\\(kapalı çevrim)\\$|n^*| \ge 240$ rpm};
+  \node[sum] (ssum) at (8.0,0) {};
+  \node[blk] (spi) at (10.6,0)
+      {Hız PI\\$K_p = 0{,}14206$\\$K_i = 2{,}1430$\\$K_b = 12{,}2$, $\pm 6{,}5$ A};
+  \node[blk, minimum height=3.4cm] (mtpa) at (14.3,0)
+      {MTPA\\$i_d^* = k - \sqrt{k^2 + i_q^{*2}}$\\$k = 12{,}375$ A\\[2pt]devirde\\50 ms karışım};
+  \node[sum] (sd) at (17.9,1.2) {};
+  \node[sum] (sq) at (16.6,-1.2) {};
+  \node[blk] (pid) at (20.3,1.2)
+      {$d$ akım PI\\$K_p = 118{,}375$\\$K_i = 23\,373{,}45$};
+  \node[blk] (piq) at (20.3,-1.2)
+      {$q$ akım PI\\$K_p = 148{,}535$\\$K_i = 23\,373{,}45$};
+  \node[sum] (fd) at (22.8,1.2) {};
+  \node[sum] (fq) at (22.8,-1.2) {};
+  \node[blk] (ff) at (23.0,4.0)
+      {Dekuplaj (kapalı çevrim)\\$-\hat\omega_e L_q i_q$\\$\hat\omega_e (L_d i_d + \psi_m)$};
+  \node[blk, minimum height=3.4cm] (lim) at (26.3,0)
+      {Gerilim\\sınırı\\$|v_{dq}| \le$\\$152{,}13$ V\\orantılı\\+ anti-windup};
+  \node[blk, minimum height=3.4cm] (ipark) at (29.0,0)
+      {Ters\\Park\\($\theta_c$)};
+  \node[sum] (sab) at (31.2,0) {};
+  \node[blk, minimum height=3.4cm] (svm) at (34.0,0)
+      {min-max\\SVPWM\\$\frac{2}{V_{DC}}$\\CCR1..3};
+
+  \node[hw] (tim) at (43.0,0) {TIM8\\15\,001,76 Hz\\dead time 2 \textmu s};
+  \node[hw, minimum width=2.2cm] (inv) at (43.0,-3.6) {IGBT\\inverter};
+  \node[hw, circle, minimum width=1.5cm] (mot) at (43.0,-7.4) {Motor};
+  \node[hw] (adc) at (43.0,-11.6) {LEM + ADC1..4\\16 örnek ortalaması};
+
+  % ── Alt sıra: ölçüm ─────────────────────────────────────────────
+  \node[blk] (ical) at (31.6,-11.6)
+      {Akım hesaplama\\ofset + VREF\\aşırı akım 25 A};
+  \node[blk] (clarke) at (25.4,-11.6) {Clarke\\$abc \to \alpha\beta$};
+  \node[blk, minimum width=2.4cm] (park) at (17.25,-11.6) {Park ($\theta_c$)\\$\alpha\beta \to dq$};
+
+  % ── Gözlemci ───────────────────────────────────────────────────
+  \node[blk] (vrec) at (34.0,-7.6)
+      {CCR'den geri hesaplanan\\$v_{\alpha\beta}$, 2 tik önceki\\(CCR önyükleme)};
+  \node[blk] (obs) at (25.4,-7.6)
+      {Aktif akı gözlemcisi\\(Ortega), $\gamma = 2{,}5\cdot 10^4$\\$\theta_{obs} = \operatorname{atan2}(\hat\eta_\beta, \hat\eta_\alpha)$};
+  \node[blk] (pll) at (11.4,-7.6)
+      {PLL\\$K_p = 502{,}65$\\$K_i = 63\,165{,}47$};
+  \node[blk] (wdiv) at (8.0,-7.6) {$\hat\omega_m = \hat\omega_e / p$};
+  \node[blk] (seq) at (11.4,-3.9)
+      {Başlatma sırası (\texttt{foc\_phase})\\ALIGN: $\theta_c = -90^\circ / 0^\circ$\\I/f: $\theta_c = \theta_f$\\kapalı çevrim: $\theta_c = \hat\theta$};
+  \node[blk] (mon) at (8.0,-11.6)
+      {Gözlemci kaybı izleyici\\$\to$ FAULT bit4, MOE = 0};
+
+
+  % ── HCA yolu ───────────────────────────────────────────────────
+  \node[draw, thick, circle, minimum size=6mm, inner sep=0pt, fill=white] (mul) at (31.2,2.6) {$\times$};
+  \node[cblk] (hca) at (35.0,5.2)
+      {HCA $\alpha$ ve HCA $\beta$\\C kütüphanesi\\\texttt{hca\_lib.c} v2\\$k$ = 5, 7, 11,\\13, 17, 19\\harmonik başına\\karmaşık PI\\$N_s$ ızgarası referansı\\çıkış $\pm 8$ V / eksen\\DIAG: $E_k$, $U_k$};
+  \node[blk] (en) at (28.4,5.2)
+      {Devreye alma\\SET\_HCA = 1, RUN,\\kapalı çevrim,\\$|\omega^* - \hat\omega_m| \le 100$ rpm\\50 ms $\to$ $N_s$ tik dolum\\ctl rampası 20/s\\(yalnız çıkış; kapatma\\rampayla)};
+  \node[blk] (fe) at (35.0,9.6)
+      {$f_e = |n^*|\,p/60$\\$N_s = \mathrm{round}(f_s/f_e)$\\$f_e \leftarrow f_s/N_s$};
+  \node[blk] (init) at (41.6,9.6)
+      {Ana döngü\\\texttt{HCA\_Init} + 6 kanal\\(iki tutamaç)};
+  \node[blk] (neg) at (38.6,-4.6) {$\times(-1)$};
+  % ── İleri yol ──────────────────────────────────────────────────
+  \draw[->] (gui) -- (ramp);
+  \draw[->] (ramp) -- node[lbl, above] {$n^*$} (floor);
+  \draw[->] (floor) -- node[lbl, above, pos=0.35] {$\omega^*$} (ssum);
+  \draw[->] (ssum) -- (spi);
+  \draw[->] (spi) -- node[lbl, above] {$i_q^*$} (mtpa);
+  \draw[->] (mtpa.east |- sd) -- node[lbl, above, pos=0.4] {$i_d^*$} (sd);
+  \draw[->] (mtpa.east |- sq) -- node[lbl, above, pos=0.35] {$i_q^*$} (sq);
+  \draw[->] (sd) -- (pid);
+  \draw[->] (sq) -- (piq);
+  \draw[->] (pid) -- node[lbl, above] {$u_d$} (fd);
+  \draw[->] (piq) -- node[lbl, above] {$u_q$} (fq);
+  \draw[->] (ff.south -| fd) -- (fd);
+  \node[lbl, anchor=east, align=right] at (ff.west) {$\hat\omega_e$,\\ölçülen $i_d$, $i_q$};
+  \draw[->] (fd.east) -- node[lbl, above, pos=0.78] {$v_d$} (fd.east -| lim.west);
+  \draw[->] (fq.east) -- node[lbl, above, pos=0.78] {$v_q$} (fq.east -| lim.west);
+  \draw[->, preaction={draw, white, line width=3pt, shorten >=2pt}] (ff.south -| 24.0,0) -- (24.0,-0.5) -- (22.8,-0.5) -- (fq.north);
+  \draw[->] (lim) -- (ipark);
+  \draw[->] (ipark) -- node[lbl, above, pos=0.45] {$v_{\alpha\beta}$} (sab);
+  \node[lbl, above left] at (sab.west) {$+$};
+  \draw[->] (sab) -- (svm);
+  \draw[->] (svm) -- (tim);
+  \draw[->] (tim) -- (inv);
+  \draw[->] (inv) -- node[lbl, right] {$a, b, c$} (mot);
+  \draw[->] (mot) -- (adc);
+  \draw[->] (adc) -- node[lbl, above] {kodlar} (ical);
+  \draw[->] (ical) -- node[lbl, above] {$i_a, i_b, i_c$} (clarke);
+  \draw[->] (clarke) -- node[lbl, above, pos=0.3] {$i_\alpha, i_\beta$} (park);
+  \draw[->] (clarke) -- node[lbl, right, pos=0.2] {$i_{\alpha\beta}$} (obs);
+  % gözlemci yolu
+  \draw[->] (svm.south) -- node[lbl, right, pos=0.5] {CCR1..3} (vrec.north);
+  \draw[->] (vrec) -- node[lbl, above] {$v^{\mathrm{uyg}}_{k-2}$} (obs);
+  \draw[->] (obs) -- node[lbl, above, pos=0.3] {$\hat\eta_{\alpha\beta}$, $\theta_{obs}$} (pll);
+  \draw[->] (pll) -- node[lbl, above] {$\hat\omega_e$} (wdiv);
+  \draw[->] (wdiv) -- node[lbl, right, pos=0.8] {$\hat\omega_m$} (ssum.south);
+  \node[lbl, below left] at (ssum.south) {$-$};
+  \draw[->] (pll) -- node[lbl, right] {$\hat\theta$} (seq);
+  \draw[->] ($(seq.east)+(0,0.3)$) -| node[lbl, above, pos=0.3] {$\theta_c$} ($(ipark.south)+(-0.4,0)$);
+  \coordinate (thb) at ($(seq.east)+(0.8,0.3)$);
+  \fill (thb) circle (1.6pt);
+  \draw[->] (thb) |- (park.west);
+  \draw[->, dashed] (seq.north) |- node[lbl, above, pos=0.75] {ALIGN, I/f: $i_d^*, i_q^*$} ($(mtpa.south)+(0,-0.6)$) -- (mtpa.south);
+  \draw[->] (pll.south) |- node[lbl, right, pos=0.3] {$\varepsilon$, $|\hat\eta|$, $\hat\omega_m$} (mon.east);
+
+  % ölçülen dq akımları
+  \draw[->, preaction={draw, white, line width=3pt, shorten >=2pt}] (park.north -| sd) -- node[lbl, right, pos=0.06] {$i_d$} (sd.south);
+  \node[lbl, below right] at (sd.south) {$-$};
+  \draw[->, preaction={draw, white, line width=3pt, shorten >=2pt}] (park.north -| sq) -- node[lbl, left, pos=0.06] {$i_q$} (sq.south);
+  \node[lbl, below left] at (sq.south) {$-$};
+  % HCA bağlantıları
+  \draw[->] (hca.south) |- node[lbl, right, pos=0.4, align=left] {$u_\alpha, u_\beta$ ($\pm 8$ V)} (mul.east);
+  \draw[->] (mul) -- node[lbl, left, pos=0.4] {$+$} (sab.north);
+  \draw[->] (en.east) -| node[lbl, right, pos=0.75] {ctl} (mul.north);
+  \draw[->, dashed] (en.north) |- node[lbl, above, pos=0.75] {istek (50 ms sonra)} (fe.west);
+  \coordinate (nb) at (7.3,0);
+  \fill (nb) circle (1.6pt);
+  \coordinate (ntop) at (7.3,11.3);
+  \draw (nb) -- (ntop);
+  \draw[->] (ntop) -| node[lbl, below, pos=0.25] {$n^*$ (alt sınırlı)} (fe.north);
+  \draw[->] (fe.east) -- node[lbl, above] {$f_e$} (init.west);
+  \draw[->] (init.south) |- node[lbl, right, pos=0.3, align=left] {hazır\\tutamaçlar} ($(hca.east)+(0,0.6)$);
+  \coordinate (ib) at (25.4,-9.2);
+  \fill (ib) circle (1.6pt);
+  \draw[->] (ib) -| node[lbl, above, pos=0.3] {$i_\alpha, i_\beta$ (16 örnek ortalaması)} (neg.south);
+  \draw[->, halo] (neg.north) |- node[lbl, left, pos=0.3, xshift=-2pt] {$-i_\alpha$, $-i_\beta$} ($(hca.east)+(0,-0.6)$);
+  % ── Döngü hızı ──────────────────────────────────────────────────
+  \node[draw, dashed, rounded corners=4pt, inner sep=0.35cm,
+        fit=(ramp)(ff)(svm)(ical)(mon)(vrec)(hca)(fe)(neg)(ntop)] (isr) {};
+  \node[font=\small\bfseries, anchor=south east] at (isr.north east)
+      {ADC kesmesi, 30\,003,53 Hz};
+\end{tikzpicture}%
+}
+\caption{Enkodersiz FOC + HCA tam blok diyagramı. HCA çıkışı gerilim
+sınırından sonra, SVPWM'den önce eklenir. Gri, çift çerçeveli blok C
+kütüphanesidir (\texttt{hca\_lib.c} v2).}
+\label{fig:foc_hca}
+\end{figure}
+\end{landscape}
+
+
+\subsection*{Kazanç tablosu (\texttt{HCA\_GAINS})}
+
+\begin{center}
+\begin{tabular}{rrrrr}
+\toprule
+$k$ & $|K_p|$ & $\angle K_p$ & $|K_i|$ & $\angle K_i$ \\
+\midrule
+5  & 14,02 & $19{,}65^\circ$ & 3505,1 & $19{,}65^\circ$ \\
+7  & 14,77 & $28{,}91^\circ$ & 3691,6 & $28{,}91^\circ$ \\
+11 & 15,46 & $28{,}91^\circ$ & 3865,0 & $28{,}91^\circ$ \\
+13 & 15,87 & $28{,}91^\circ$ & 3967,1 & $28{,}91^\circ$ \\
+17 & 19,32 & $28{,}91^\circ$ & 4829,0 & $28{,}91^\circ$ \\
+19 & 20,05 & $28{,}91^\circ$ & 5011,4 & $28{,}91^\circ$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{Devreye alma}
+
+\begin{enumerate}
+  \item Koşul: SET\_HCA = 1, motor durumu RUN ve
+        $|\omega^* - \hat\omega_m| \le 100$ rpm.
+  \item Koşul 50 ms kesintisiz sağlanınca $f_e$ ve $N_s$ hesaplanır.
+        Tutamaçlar bu $f_e$ için hazır değilse ana döngüden başlatma istenir.
+  \item Tutamaçlar hazırsa kesme sahipliği alır. Bir pencere ($N_s$ tik)
+        doldurulur: çıkışlar atılır, sonunda integratörler sıfırlanır.
+  \item ctl 20/s ile $0 \to 1$ rampalanır (50 ms).
+  \item Koşul düşerse ctl 20/s ile 0'a iner, ardından tutamaçlar bırakılır.
+        Pencere dolarken koşul düşerse hemen bırakılır.
+  \item Hız referansı değişince motor RAMP durumuna geçer, koşul düşer; RUN'da
+        yeni $f_e$ ile yeniden başlar.
+\end{enumerate}
+
+STATUS \texttt{hca\_state}: 0 kapalı, 1 bekliyor, 2 rampa, 3 etkin.
+
+\subsection*{$f_e$ ve $N_s$}
+
+\begin{itemize}
+  \item $f_e = |n^*|\,p/60$; $n^*$ kapalı çevrim alt sınırı uygulanmış hız
+        referansıdır.
+  \item $N = f_s/f_e$. Kabul koşulları: $16 \le N \le 4095{,}5$ ve
+        $19 f_e \le f_s/4$.
+  \item $N_s = \mathrm{round}(N)$, $f_e = f_s/N_s$ (gerekirse birkaç ulp
+        aşağı kaydırılır, böylece $\lfloor f_s/f_e \rfloor = N_s$).
+  \item Kütüphane v2, $f_s/f_e$ tamsayı olduğundan kesin $N_s$ ızgarası yolunu
+        seçer: pencere uzunluğu $N_s$; tutamaç başına bir tablo
+        $e^{j 2\pi m/N_s}$, $m = 0 \ldots N_s/2$; kanal $k$ referans indeksi
+        $(k\,n) \bmod N_s$.
+  \item El sıkışma: kesme önce \texttt{hca\_req\_fe}'yi yazar, sonra
+        \texttt{hca\_req\_gen}'i artırır. Ana döngü (\texttt{hca\_service})
+        iki tutamacı başlatır, \texttt{hca\_inited\_fe}'yi yazar, sonra
+        \texttt{hca\_done\_gen} $=$ gen yapar. Kesme yalnızca tutamaçlara
+        sahip değilken ve \texttt{done} $=$ \texttt{req} iken istek verir;
+        sahipliği yalnızca \texttt{done} $=$ \texttt{req} ve
+        \texttt{hca\_inited\_fe} istenen $f_e$'ye eşitken alır.
+\end{itemize}
+
+\subsection*{Sınırlamalar}
+
+\begin{itemize}
+  \item Kazançlar 1500 rpm ($f_e = 100$ Hz, $N_s = 300$) için tasarlanmıştır;
+        diğer hızlarda yakınsama ve kararlılık doğrulanmamıştır.
+  \item 1500 rpm'de $f_s/f_e = 300{,}04$ tamsayı değildir; $N_s = 300$ ile
+        HCA referansı $f_s/300 = 100{,}012$~Hz'de, motorun elektriksel frekansı 100 Hz'dir.
+\end{itemize}
+
+% ====================================================================
+\section{GUI Protokolü (V5)}
+
+LPUART1, 8 Mbaud 8N1. Çok baytlı alanlar little-endian. Sağlama toplamı:
+senkron baytlarından sonraki tüm baytların (sağlama baytı hariç) toplamı
+\& 0xFF. IDENT dizgisi: \texttt{"HCA1001\_3PH\_V5"}.
+
+\begin{center}
+\small
+\begin{tabular}{@{}llrL{8.2cm}@{}}
+\toprule
+Çerçeve & Senkron & Boyut & İçerik \\
+\midrule
+Komut (GUI $\to$ cihaz) & A5 C3 & 8 B & cmd (u8), param (float32), chk \\
+ACK    & A5 5C & 5 B   & cmd, sonuç (0 OK, 1 REJECTED, 2 BAD\_FRAME), chk \\
+IDENT  & A5 5D & 19 B  & 16 B kimlik (sıfır dolgulu), chk; PING yanıtı \\
+STATUS & A5 5B & 67 B  & 10 Hz, her zaman gönderilir \\
+STREAM & A5 5A & 151 B & 8 örnek $\times$ 9 kanal; 8 kontrol tikinde bir
+  ($\approx 3750$ çerçeve/s), STREAM\_START ile \\
+DIAG   & A5 5E & 79 B  & 50 Hz, her zaman gönderilir \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabular}{@{}llL{3.0cm}L{7.0cm}@{}}
+\toprule
+Kod & Komut & Parametre & Not \\
+\midrule
+0x01 & PING & -- & ACK + IDENT \\
+0x02 & STREAM\_START & -- & \\
+0x03 & STREAM\_STOP & -- & Kuyruktaki çerçeveler atılır \\
+0x04 & HEARTBEAT & -- & Yalnızca ACK; bağlantı zamanlayıcısını yeniler \\
+0x10 & MOTOR\_START & -- & Yalnızca STOPPED: ofset ölçümü, sonra ALIGN \\
+0x11 & MOTOR\_STOP & -- & \\
+0x12 & E\_STOP & -- & Çıkışlar anında kapanır \\
+0x13 & SET\_SPEED & rpm (mekanik) & Sonlu her değer; negatif = ters yön \\
+0x14 & SET\_RAMP & rpm/s & $> 0$ \\
+0x15 & RECAL & -- & Yalnızca STOPPED \\
+0x16 & CLEAR\_FAULT & -- & Hata bitlerini siler, FAULT $\to$ STOPPED
+  (bu açılışta etkin CSS varken REJECTED) \\
+0x17 & SET\_ANGLE\_SOURCE & 0 / 1 & 0 enkodersiz: yalnızca STOPPED (bekleyen
+  başlatma yok) veya FAULT; 1 enkoder: REJECTED \\
+0x18 & SET\_HCA & 0 / 1 & Her durumda; open loop derlemesinde REJECTED \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Bilinmeyen kod veya hatalı sağlama toplamı BAD\_FRAME ile yanıtlanır.
+Bağlantı zamanlayıcısını yalnızca geçerli sağlama toplamlı, bilinen kodlu
+komutlar yeniler.
+
+Gönderim yükü (akış açık): STREAM $151 \cdot 3750{,}44$ + STATUS $67 \cdot 10$
++ DIAG $79 \cdot 50$ = 570,9 kB/s; 8 Mbaud 8N1 (800 kB/s) kapasitesinin
+\%71,4'ü.
+
+\paragraph{STREAM (151 B, \texttt{<BBI72hB}).} seq (u32, düşen çerçevelerde de
+artar), ardından 8 örnek $\times$ 9 int16 (örnek sıralı):
+
+\begin{center}
+\small
+\begin{tabular}{@{}rlL{10.4cm}@{}}
+\toprule
+Kanal & Alan & Birim / kaynak \\
+\midrule
+0--2 & $I_a$, $I_b$, $I_c$ & mA; VREF düzeltmeli, son yarım periyodun ortalaması \\
+3--4 & $i_d$, $i_q$ & mA; kontrol çerçevesi \\
+5--6 & $i_d^*$, $i_q^*$ & mA; o tikte akım PI'larının kullandığı referans;
+  open loop: 0 \\
+7 & $\theta$ & round$(\theta/2\pi \cdot 65536)$; modülatörün kullandığı açı \\
+8 & hız & 0,25 rpm birimi (round(rpm$\cdot$4), $\pm 8191{,}75$ rpm'de kırpılır).
+  FOC kapalı çevrim (devir dahil): $\hat\omega_m$; FOC ALIGN, I/f ve open
+  loop: \texttt{speed\_applied\_rpm} (rampalı komut) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+mA değerleri round$(A \cdot 1000)$, $\pm 32767$'ye kırpılır.
+
+\clearpage
+\paragraph{STATUS (67 B).}
+
+\begin{center}
+\small
+\begin{tabular}{@{}rlL{9.6cm}@{}}
+\toprule
+Ofset & Alan & Açıklama \\
+\midrule
+2  & timestamp\_ms (u32) & \\
+6  & motor\_state (u8) & 0 STOPPED, 1 ALIGN, 2 RAMP, 3 RUN, 4 STOPPING, 5 FAULT \\
+7  & fault\_flags (u8) & bit0 aşırı akım, bit1 CSS, bit2 ADC/ISR uyarısı,
+  bit3 bağlantı kopması, bit4 gözlemci kaybı \\
+8  & stream\_on (u8) & \\
+9  & control\_type (u8) & 0 open loop, 1 FOC \\
+10 & speed\_ref\_rpm (f32) & \\
+14 & speed\_applied\_rpm (f32) & Rampalı referans \\
+18 & ramp\_rpm\_per\_s (f32) & \\
+22 & v\_amp (f32) & Open loop: V/f genliği; FOC: sınır sonrası $|v_{dq}|$ \\
+26 & isr\_time\_us (f32) & \\
+30 & isr\_time\_max\_us (f32) & \\
+34 & offsets[4] (f32) & ADC kodu: $I_a$, $I_b$, $I_c$, VREF \\
+50 & angle\_source (u8) & 0 enkodersiz, 1 enkoder \\
+51 & hca\_state (u8) & 0 kapalı, 1 bekliyor, 2 rampa, 3 etkin \\
+52 & foc\_phase (u8) & 0 yok, 1 ALIGN, 2 I/f, 3 devir, 4 kapalı çevrim \\
+53 & reserved (u8) & 0 \\
+54 & speed\_est\_rpm (f32) & Gözlemci hızı (mekanik); open loop: 0 \\
+58 & id\_A (f32) & Filtreli $i_d$, $\tau = 20$ ms \\
+62 & iq\_A (f32) & Filtreli $i_q$, $\tau = 20$ ms \\
+66 & chk (u8) & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{DIAG (79 B, \texttt{<BBIfffffBBBB6f6fB}).} Olmayan büyüklükler
+(open loop, köprü kapalı, HCA çalışmıyor) 0 gönderilir.
+
+\begin{center}
+\small
+\begin{tabular}{@{}rlL{9.4cm}@{}}
+\toprule
+Ofset & Alan & Açıklama \\
+\midrule
+2  & timestamp\_ms (u32) & \\
+6  & pll\_err (f32) & $\varepsilon = \sin(\theta_{obs} - \hat\theta)$ \\
+10 & flux\_ratio (f32) & $|\hat\eta|/\psi_{a,\mathrm{ref}}$ \\
+14 & vd (f32) & [V] sınır sonrası $v_d$ komutu \\
+18 & vq (f32) & [V] sınır sonrası $v_q$ komutu \\
+22 & v\_mag\_unlim (f32) & [V] sınır öncesi $|v_{dq}|$ \\
+26 & vlim\_flags (u8) & bit0: gerilim sınırı (FOC $|v_{dq}|$ veya V/f genlik
+  tavanı); bit1: bacak $\pm 1$ / en kısa darbe kırpması. İki DIAG arasında
+  kalıcı (bir kez kalkan bit, sonraki DIAG'a kadar korunur) \\
+27 & n\_harm (u8) & 6 \\
+28 & hca\_state (u8) & STATUS'takiyle aynı \\
+29 & reserved (u8) & 0 \\
+30 & E\_mag[6] (f32) & [A] $k$ = 5, 7, 11, 13, 17, 19 harmoniğinin $i_\alpha$'daki
+  tepe genliği: $2\,|E_k|$ ($E_k$: $\alpha$ HCA'sının kayan DFT fazörü) \\
+54 & U\_mag[6] (f32) & [V] $v_\alpha$'ya enjekte edilen tepe genlik:
+  $2\,|U_k| \cdot \mathrm{ctl}$, $U_k = K_p E_k + I_k$ ($\pm 8$ V toplam
+  doyumundan önce) \\
+78 & chk (u8) & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+E\_mag ve U\_mag yalnızca kesme HCA tutamaçlarına sahipken ve pencere dolumu
+bitmişken sıfırdan farklıdır.
+
+\end{document}

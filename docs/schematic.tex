@@ -1,0 +1,217 @@
+\documentclass[a4paper,11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[turkish]{babel}
+\usepackage{textcomp}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage[landscape,margin=1.5cm]{geometry}
+\usepackage[european,straightvoltages]{circuitikz}
+\usetikzlibrary{babel,calc}
+% babel-turkish '=' aktif karakteri TikZ'i bozar.
+\AtBeginDocument{\shorthandoff{=}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\ctikzset{bipoles/length=1.1cm}
+\tikzset{
+  blk/.style={draw, thick, fill=black!6},
+  pin/.style={font=\footnotesize},
+  net/.style={font=\footnotesize\itshape},
+}
+
+\pagestyle{empty}
+
+\begin{document}
+\begin{center}
+{\Large Üç Fazlı Motor Sürücü -- Akım Ölçüm Devresi Şeması}
+\end{center}
+
+% ══════════════════════════════════════════════════════════════════════
+\section*{1. Ön test devresi (lab kaynağı ile referans)}
+
+\texttt{donanim\_baglantilari.tex} ``Bağlantı Adımları'' bölümündeki devre.
+Referans 1,65 V lab kaynağından gelir; lab kaynakları genelde akım
+çekemediği (sink) için VREF hattı ile GND arasına
+220~$\Omega$ yük direnci bağlanır. LEM çıkışları ve VREF hattı Nucleo
+pinlerine doğrudan bağlıdır (seri direnç, filtre veya kıskaç yoktur).
+
+\begin{center}
+\begin{circuitikz}[scale=0.66, transform shape, line width=0.6pt]
+
+  % ── Lab kaynağı ve 220 Ω ────────────────────────────────────────────
+  \draw (-2,7.5) to[battery1, name=src] (-2,4.5) node[ground]{};
+  \node[font=\footnotesize, anchor=east, align=right] at (-2.6,6)
+      {Lab kaynağı\\1,65 V\\akım sınırı\\20--30 mA};
+  \node[font=\scriptsize] at (-1.55,7.05) {$+$};
+  \node[font=\scriptsize] at (-1.55,4.95) {$-$};
+  \draw (-2,7.5) -- (0.5,7.5) to[short,*-] (2.5,7.5);
+  \draw (0.5,7.5) to[R, l_={$220~\Omega$}] (0.5,4.5) node[ground]{};
+  \node[font=\scriptsize, align=left, anchor=west] at (0.75,5.1)
+      {$\approx$7,5 mA};
+
+  % ── VREF hattı ──────────────────────────────────────────────────────
+  \draw (2.5,1.5) -- (2.5,12) -- (14,12);
+  \fill (2.5,7.5) circle (2pt);
+  \fill (2.5,9.5) circle (2pt);
+  \fill (2.5,5.5) circle (2pt);
+  \node[net, above] at (8,12) {VREF hattı (1,65 V)};
+
+  % ── Nucleo (önce çizilir; pin etiketleri üstte kalsın) ──────────────────────────────────────────────────────────
+  \draw[blk] (14,0) rectangle (18.6,13);
+
+  % ── Üç LEM sensörü ──────────────────────────────────────────────────
+  \foreach \yc/\ph/\mpin/\madc in {9.5/A/PA0/ADC1\_IN1,
+                                 5.5/B/PA1/ADC2\_IN2,
+                                 1.5/C/PB13/ADC3\_IN5} {
+    \draw[blk] (5,\yc-1.5) rectangle (10,\yc+1.5);
+    \node[align=center, font=\small] at (7.5,\yc)
+        {\textbf{LEM LESR 25-NP}\\Faz \ph\\primer 2 tur};
+    % sol pinler
+    \node[pin, anchor=west] at (5,\yc+1) {+5 V};
+    \node[pin, anchor=west] at (5,\yc)   {REF};
+    \node[pin, anchor=west] at (5,\yc-1) {0 V};
+    \node[pin, anchor=east] at (10,\yc)  {Vout};
+    % +5 V besleme
+    \draw (5,\yc+1) -- (4.2,\yc+1) node[pin, anchor=east] {+5 V};
+    % REF
+    \draw (2.5,\yc) -- (5,\yc);
+    % GND
+    \draw (5,\yc-1) -- (4.2,\yc-1) node[ground]{};
+    % çıkış
+    \draw (10,\yc) -- (14,\yc);
+    \node[net, above] at (12,\yc) {$I_\ph$: Vout\_\ph};
+    % Nucleo pini
+    \node[pin, anchor=west] at (14,\yc) {\mpin\ (\madc)};
+  }
+
+  \node[align=center, font=\small] at (16.3,13.6)
+      {\textbf{NUCLEO-G474RE}};
+  \node[pin, anchor=west] at (14,12) {PB12 (ADC4\_IN3)};
+  \node[pin, anchor=south] at (16.3,0) {GND};
+  \draw (16.3,0) -- (16.3,-0.5) node[ground]{};
+
+\end{circuitikz}
+\end{center}
+
+\noindent\footnotesize
+\begin{tabular}{@{}L{5.2cm}L{19.8cm}@{}}
+\toprule
+Konu & Değer / not \\
+\midrule
+LEM çıkışı & $V_{out} = V_{REF} + 0{,}05~\mathrm{V/A} \cdot I$ (primer 2 tur, NP = 2);
+  sıfır akımda $\approx$1,65 V \\
+Ölçüm aralığı & $-28$ A (LEM çıkışı 0,25 V altına inemez) \ldots\ $+33$ A
+  (ADC 3,3 V); aşırı akım eşiği $\pm 25$ A \\
+Firmware & $i_x = ((c_x - c_{ref}) - (o_x - o_{ref})) \cdot 16{,}113$ mA/LSB;
+  VREF, PB12 (ADC4) üzerinden aynı anda ölçülüp çıkarılır \\
+Lab kaynağı & 1,65 V, akım sınırı 20--30 mA. Gerilim asla 2,75 V'u geçmemeli \\
+220~$\Omega$ & Çoğu lab kaynağı akım çekemez; LEM REF pinleri toplam 4,5 mA'e kadar
+  akım iter. 220~$\Omega$ 7,5 mA çektiği için kaynak hep akım verir \\
+Toprak & Kaynak ($-$), LEM 0 V ve Nucleo GND tek noktada birleşir \\
+Açma sırası & Önce LEM'lerin +5 V beslemesi, sonra 1,65 V referans;
+  kapatırken tersi \\
+Kontrol & Akım yokken REF, Vout, PA0/PA1/PB13 ve PB12 $\approx$1,65 V;
+  firmware ofsetleri $\approx$2048 kod \\
+\bottomrule
+\end{tabular}
+
+% ══════════════════════════════════════════════════════════════════════
+\clearpage
+\section*{2. Kalıcı kart için önerilen devre}
+
+
+\begin{center}
+\begin{circuitikz}[scale=0.64, transform shape, line width=0.6pt]
+
+  % ── (a) Referans ────────────────────────────────────────────────────
+  \node[font=\small\bfseries, anchor=west] at (-1,11.6) {(a) 1,65 V referans};
+
+  \draw (0,10.5) node[pin, above] {+3,3 V (Nucleo)}
+        to[R, l_={$10~\mathrm{k}\Omega$}] (0,8) coordinate (mid)
+        to[R, l_={$10~\mathrm{k}\Omega$}] (0,5.5) node[ground]{};
+  \draw (mid) to[short,*-] (1.6,8) to[C, l={$22~\mu\mathrm{F}$}] (1.6,5.5)
+        node[ground]{};
+  \draw (1.6,8) to[short,*-] (3,8);
+
+  \draw (3.6,8) node[op amp, noinv input up, anchor=+] (oa) {};
+  \draw (3,8) -- (oa.+);
+  \node[font=\footnotesize, align=center, anchor=south] at ($(oa.center)+(0,0.7)$)
+      {op-amp tampon\\(ör.\ MCP6024)\\sink $\ge$ 4,5 mA};
+  \draw (oa.-) -- ++(-0.3,0) -- ++(0,-0.8) coordinate (fb);
+  \draw (oa.out) to[short,-*] ++(0.6,0) coordinate (vo);
+  \draw (vo) |- (fb);
+
+  % REF dalları
+  \draw (vo) -- ++(0.8,0) coordinate (bus);
+  \draw (bus) -- ++(0,2.6) coordinate (topb);
+  \draw (bus) -- ++(0,-2.6) coordinate (botb);
+  \fill (bus) circle (2pt);
+  \foreach \dy/\ph in {2.6/A, 0/B, -2.6/C} {
+    \draw ($(bus)+(0,\dy)$) to[R, l={$47~\Omega$}] ++(2.4,0) coordinate (r\ph)
+          -- ++(1.6,0) node[pin, anchor=west] {LEM\_\ph\ REF};
+    \draw (r\ph) ++(0.7,0) node[circ]{} to[C, l={$100~\mathrm{nF}$}, label distance=0pt]
+          ++(0,-1.3) node[ground]{};
+  }
+    % PB12
+  \draw (topb) |- ++(0,1.5) coordinate (pb) -- ++(4,0)
+        node[pin, anchor=west] {PB12 (ADC4\_IN3)};
+  \fill (topb) circle (2pt);
+
+  % ── (b) ADC girişi, her kanal için ───────────────────────────────────
+  \node[font=\small\bfseries, anchor=west] at (-1,2.4)
+      {(b) ADC girişi -- her faz için aynı ($\times 3$)};
+
+  \draw (0,0) node[pin, anchor=east] {LEM Vout}
+        to[R, l={$R_s = 220~\Omega$}] (3,0) coordinate (n)
+        to[short,*-] (6,0) to[short,-*] (8.5,0)
+        -- (10,0) node[pin, anchor=west] {PA0 / PA1 / PB13};
+  % BAT85 kıskacı (2 adet)
+  \draw (n) to[D, l_={BAT85}] (3,1.6) node[pin, above] {+3,3 V};
+  \draw (3,-1.6) node[ground]{} to[D, l={BAT85}] (n);
+  % C pin yanında
+  \draw (8.5,0) to[C, l={10 nF (C0G)}] (8.5,-1.6) node[ground]{};
+  \node[font=\scriptsize, align=center] at (8.5,-2.4) {MCU pininin\\hemen yanında};
+
+\end{circuitikz}
+\end{center}
+
+\noindent\footnotesize
+\begin{tabular}{@{}L{5.2cm}L{19.8cm}@{}}
+\toprule
+Eleman & Görevi \\
+\midrule
+10k/10k + 22~$\mu$F & 3,3 V'u ikiye böler ve süzer; referans ADC tam ölçeğiyle oransal
+  olur. Bölücü dirençleri tercihen \%0,1, 25 ppm/K \\
+Op-amp tampon & LEM REF pinlerinin ittiği akımı (sensör başına 0,4--1,5 mA) çeker.
+  G474 dahili OPAMP ve DAC bu akımı sağlayamaz \\
+47~$\Omega$ + 100 nF & Op-amp'ı kapasitif yükten yalıtır, sensörleri birbirinden ayırır;
+  $f_c \approx 34$ kHz. REF pininde en fazla $\approx$70 mV düşüm (kalibrasyonla giderilir) \\
+$R_s$ 220~$\Omega$ & LEM çıkışı 4,75 V'a çıkabilir; kıskaç akımını
+  $(4{,}75 - 3{,}6)/220 \approx 5{,}2$ mA ile sınırlar \\
+BAT85 ($\times 2$) & Küçük sinyal Schottky kıskaç (DO-34, bacaklı, breadboard'a takılır);
+  $\approx$0,35 V'ta, MCU'nun iç diyotlarından önce iletir. Her kanalda iki adet:
+  pin $\to$ +3,3 V (katot 3,3 V'ta) ve GND $\to$ pin (katot pinde); üç kanal için 6 adet.
+  Normal çalışmada iletmez; kaçak akımın 220~$\Omega$ üzerindeki etkisi 1 LSB'nin altında \\
+10 nF C0G & $R_s$ ile $f_c \approx 72$ kHz; ADC örnekleme kapasitörü için yük deposu \\
+Alternatif referans & Op-amp yerine TLV431 şönt regülatör (+5 V -- 1,5 k$\Omega$,
+  R1 = 3,3 k$\Omega$, R2 = 10 k$\Omega$ $\Rightarrow$ $\approx$1,65 V); oransal değildir \\
+\bottomrule
+\end{tabular}
+
+\medskip
+\noindent\textbf{Not -- kıskaç diyodu alternatifleri:}
+\begin{itemize}\setlength{\itemsep}{0pt}
+  \item \textbf{BAT43 / BAT42} (DO-35): BAT85 ile eşdeğer, değerler aynı kalır
+        ($R_s = 220~\Omega$, $C = 10$ nF).
+  \item \textbf{1N4148} (BAT85 bulunamazsa): $\approx$4,0 V'ta iletir, MCU iç diyotları
+        ise $\approx$3,6 V'ta iletmeye başlar; akımın bir kısmı MCU'ya akar. Bunu sınırlamak
+        için $R_s = 680~\Omega$ ($(4{,}75 - 3{,}6)/680 \approx 1{,}7$ mA) ve
+        $C = 3{,}3$ nF ($f_c \approx 71$ kHz) kullanılır.
+  \item \textbf{BAT54S} (çift Schottky, SOT-23): elektriksel olarak BAT85 kadar uygun, tek
+        kılıfta iki diyot; ancak SMD olduğu için breadboard üzerinde uygulaması zordur.
+        Kalıcı kartta tercih edilebilir.
+\end{itemize}
+
+\end{document}

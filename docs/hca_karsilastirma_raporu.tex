@@ -1,0 +1,500 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[turkish]{babel}
+\usepackage{textcomp}
+\usepackage{booktabs}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{icomma}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{pdflscape}
+\usepackage{tikz}
+\usetikzlibrary{babel,positioning,arrows.meta,calc,fit}
+\usepackage{array}
+\AtBeginDocument{\shorthandoff{=}}
+\setlength{\emergencystretch}{2em}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
+
+\title{3 Fazlı IPMSM Sürücüsü: Açık Çevrim V/f, FOC ve FOC + HCA Karşılaştırması -- Hover Simülasyonları}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\section{Amaç ve kapsam}
+
+Bu rapor, STM32G474RE firmware'inin iki kontrol yolunu, bizim IGBT
+eviricimiz ve FOC\_HCA IPMSM'i üzerinde, aynı çalışma noktasında
+(1500~rpm, $f_e \approx 100$~Hz, 3~N\,m) karşılaştırır. Dört durum
+incelenmiştir:
+
+\begin{enumerate}
+\item \textbf{Açık çevrim V/f} (\texttt{CONTROL\_TYPE\_OPENLOOP});
+  \texttt{hover\_simulations/open\_loop/}.
+\item \textbf{FOC, HCA yok} (koşu A);
+\item \textbf{FOC + HCA, 5.\ ve 7.\ harmonik} (koşu B);
+\item \textbf{FOC + HCA varyant~2}, altı harmonik: 5, 7, 11, 13, 17, 19 (koşu C).
+\end{enumerate}
+
+Durum 2--4 aynı simülasyonun (\texttt{hover\_simulations/FOC\_HCA\_varyant2/})
+yalnızca HCA ayarında farklı üç koşusudur; enkodersiz
+(\texttt{CONTROL\_TYPE\_FOC}) yolu aynalar. Yeni simülasyon koşturulmamıştır:
+bütün sayılar iki klasörün \texttt{metrics.txt} ve \texttt{README.md}
+dosyalarından alınmıştır. Tek istisna, açık çevrim \texttt{plot.py}'nin
+aynı-tork karşılaştırmasının mevcut CSV'lerle gerçek FOC akım/tork oranıyla
+yeniden hesaplanmasıdır (Bölüm~\ref{sec:kayip}); bu çıktı depoya yazılmamıştır.
+
+Son olarak \texttt{main.c} satır~40 şu an \texttt{CONTROL\_TYPE\_OPENLOOP}
+seçer; FOC yolları yalnızca \texttt{CONTROL\_TYPE 1} ile derlenir.
+
+\section{Kurulum}
+
+\subsection{Motor, evirici ve çalışma noktası}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}L{5.2cm}L{9.4cm}@{}}
+\toprule
+Büyüklük & Değer \\
+\midrule
+Motor (IPMSM) & $R_s = 3{,}1\ \Omega$, $L_d = 15{,}7$~mH, $L_q = 19{,}7$~mH,
+  $\psi_m = 99$~mWb, $p = 4$, $J = 1{,}4 \cdot 10^{-3}$~kg\,m$^2$,
+  $B = 5 \cdot 10^{-5}$~N\,m\,s/rad \\
+DC bara & 310~V \\
+PWM & TIM8 merkez hizalı, $170\,\mathrm{MHz}/(2 \cdot 5666) = 15\,001{,}76$~Hz \\
+Kontrol döngüsü & 30\,003,53~Hz (taşıyıcı tepe ve vadisinde), $T_c = 33{,}329$~\textmu s \\
+Ölü zaman & 2~\textmu s (BDTR \texttt{DeadTime = 149}), her bacakta \texttt{DeadTime<2u>} \\
+Ölü zaman gerilim hatası & bacak ortalaması $V_{dc}\,t_d\,f_{sw} = 9{,}30$~V; faz temel
+  bileşeninde $(4/\pi) \cdot 9{,}30 = 11{,}84$~V, akıma ters \\
+Köprü & anahtarlamalı köprü, $R_{on} = 10$~m$\Omega$, diyot 0,8~V (IGBT $V_{ce(sat)}$ değil) \\
+Modülasyon sınırı & \texttt{M\_MAX} 0,85, $V_{LIM} = 0{,}85 \cdot 310/\sqrt{3} = 152{,}13$~V \\
+Çalışma noktası & 1500~rpm ($f_e \approx 100$~Hz), 3~N\,m yük \\
+\bottomrule
+\end{tabular}
+\caption{Ortak motor ve evirici parametreleri (iki simülasyonda aynı).}
+\label{tab:param}
+\end{table}
+
+\subsection{Firmware aynası}
+
+İki simülasyon da \texttt{Core/Src/main.c}'nin 2026-12-05 tarihli halini
+satır satır aynalar; ayar değerleri firmware'dekilerle aynıdır.
+Tablo~\ref{tab:ayna} neyin aynalandığını, neyin aynalanmadığını özetler.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}L{3.6cm}L{5.4cm}L{5.6cm}@{}}
+\toprule
+Firmware öğesi & V/f modeli (\texttt{open\_loop}) & FOC modeli (\texttt{FOC\_HCA\_varyant2}) \\
+\midrule
+PWM/kontrol hızları, \texttt{CONTROL\_DT} & aynalanır & aynalanır \\
+Akım örnekleme, TIM3 ile 16 tetik, $\times 16$ TROVS ortalama
+  & V/f akımı kullanmaz; telemetri akımı \texttt{plot.py}'de aynı anlarda yeniden kurulur
+  & \texttt{AdcTrovs16}; gözlemci, FOC ve HCA aynı ortalamayı kullanır \\
+TIM8 CCR ön yüklemesi (1 tik) & aynalanır & aynalanır; gözlemci gerilimi 2 tik yaşlı \\
+Modülasyon: min-max, \texttt{leg\_compare}, CCR $[170, 5496]$ & aynalanır (kırpma hiç devreye girmez) & aynalanır (kapalı çevrimde kırpma 0) \\
+Gerilim sınırı $V_{LIM}$ & V/f tavanı \texttt{V\_VF\_MAX}; 1500~rpm'de aktif değil & orantılı ölçekleme + kenetleme anti-windup; yalnızca hizalamada 12 tik aktif \\
+Kalkış & iki adımlı ALIGN, \texttt{ramp\_step} & ALIGN $\to$ I/f $\to$ devir (handover), $i_d$ karışımı 50~ms \\
+Gözlemci, PLL, izleme & -- & aktif akı gözlemcisi + PLL, akı oranı 0,5--1,5, $|\varepsilon|$, hız inandırıcılık kontrolü \\
+HCA & -- & lib v2, firmware ile bayt-özdeş; \texttt{hca\_service} gecikmesi sabit 5~ms \\
+\midrule
+\textbf{Aynalanmayan} & STOPPING/FAULT/MOE, ofset kalibrasyonu, aşırı akım koruması
+  & STOPPING'de 300~rpm altı serbest duruş, bağlantı bekçisi, OC koruması, CSS, telemetri süzgeçleri \\
+\textbf{Modellenmeyen} & CORDIC/float32 (double kullanılır), demir kaybı, yük sönümü
+  & CORDIC/float32 (double), ADC kuantalama (16,1~mA/LSB), $\approx 0{,}29$~\textmu s S\&H açıklığı, IGBT/diyot düşümleri, bara dalgalanması \\
+\bottomrule
+\end{tabular}
+\caption{Firmware aynası: iki modelde neyin aynalandığı (kaynak: iki README).}
+\label{tab:ayna}
+\end{table}
+
+FOC modelinde kazançlar firmware'in ayar bloğundandır: $K_{p,d}/K_{p,q}/K_i$ = $118{,}375$ / $148{,}535$ / $23373{,}45$, hız PI $0{,}14206/2{,}1430$, $K_b = 12{,}2$,
+$\pm 6{,}5$~A. HCA'nın $f_e$'si hız referansından $N_s = \mathrm{round}(f_s/f_e)$
+ile alınır: $N_s = 300$, $f_{e,\mathrm{HCA}} = 100{,}0118$~Hz.
+
+\subsection{Sıkıştırılmış zaman çizelgesi}
+
+Firmware'in kendi zamanlaması (2~s hizalama, 20~rpm/s rampa ile 75~s) simüle
+edilemeyecek kadar uzundur; iki modelde de sıkıştırılmıştır.
+Tablo~\ref{tab:zaman} bunu açıkça gösterir. Önemli olan 1500~rpm çalışma
+noktasıdır; ancak gerçek 20~rpm/s'de FOC'un I/f evresi 75 kat uzundur ve
+devir anındaki gözlemci yakınsaması değişir.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}L{2.6cm}L{4.6cm}L{4.6cm}L{2.6cm}@{}}
+\toprule
+Evre & V/f modeli & FOC modeli & Firmware \\
+\midrule
+ALIGN 1 ($-90^\circ$) & 0--0,1~s & 0--0,15~s & 0,5~s \\
+ALIGN 2 ($0^\circ$) & 0,1--0,3~s & 0,15--0,30~s & 1,5~s \\
+Rampa & deck A: 400~rpm/s (kalkış başarısız); deck B: 5000~rpm/s, sürücüye kavramayla bağlı dyno ile, 0,70~s'de bırakılır
+  & 1500~rpm/s, I/f 3~A; devir 0,50~s'de (300~rpm) & 20~rpm/s (GUI varsayılanı) \\
+Yük & 0,75~s'den: 3~N\,m (50~ms) veya 2~s'de $0 \to 2$~N\,m & 0,85--0,95~s, 3~N\,m (rampa sırasında, $\approx 850$~rpm) & -- \\
+1500~rpm (RUN) & 0,6~s (dyno) & 1,30~s & -- \\
+HCA & -- & istek 1,350~s, \texttt{hca\_ctl} $= 1$ 1,415~s & -- \\
+Metrik penceresi & 0~N\,m: 1,50--1,90~s; yük rampasında 200~ms pencereler & 1,75--1,95~s (20 periyot) & -- \\
+\bottomrule
+\end{tabular}
+\caption{Sıkıştırılmış zaman çizelgeleri. V/f deck B'deki dyno test tezgahı
+ekipmanıdır, firmware değildir; yalnızca firmware motoru ölü zaman yüzünden
+kaldıramadığı için kullanılır.}
+\label{tab:zaman}
+\end{table}
+
+\subsection{Metrik tanımları}
+
+FFT'ler 1~MHz düzgün ızgarada, tam sayıda temel periyotluk pencerede alınır;
+genlik $2|Y|/N$. THD(2..40) $= \sqrt{\sum_{h=2}^{40} \hat I_h^2}/\hat I_1$.
+Harmonik bakır kaybı faz-A formülüyle verilir: $P_{cu,h} = 1{,}5\,R_s
+\sum_{h=2}^{40} \hat I_h^2$. Toplam bakır kaybı zaman alanından,
+$R_s\,\overline{i_a^2 + i_b^2 + i_c^2}$. Verim $P_{\text{yük}}/P_{\text{bara}}$.
+
+\section{Sonuçlar}
+
+\subsection{Karşılaştırma tablosu}
+
+Tablo~\ref{tab:karsi} dört durumu yan yana verir. V/f 3~N\,m'de kararlı hale
+ulaşamaz (Bölüm~\ref{sec:vf}); bu yüzden V/f sütunları kaynaktaki
+yarı-durağan noktalardır: boşta (0~N\,m) ve yavaş yük rampasında kaymadan önceki
+en yüklü pencere ($T_{em} = 0{,}723$~N\,m). \textbf{V/f ve FOC sütunları
+aynı torkta değildir}; aynı-tork kayıp karşılaştırması Bölüm~\ref{sec:kayip}'dadır.
+
+\begin{table}[tbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}L{3.9cm}R{2.05cm}R{2.05cm}R{2.05cm}R{2.05cm}R{2.05cm}@{}}
+\toprule
+ & \multicolumn{2}{c}{Açık çevrim V/f$^{a}$} & \multicolumn{3}{c}{FOC (enkodersiz)} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-6}
+Büyüklük & 0~N\,m & $\approx 0{,}72$~N\,m & A: HCA yok & B: HCA 5/7 & C: HCA 6 harm. \\
+\midrule
+Ortalama tork $T_{em}$ [N\,m] & 0,003 & 0,723 & 3,0079 & 3,0079 & 3,0079 \\
+Temel $\hat I_1$ [A] & 0,1017 & 2,9834 & 5,0299 & 5,0296 & 5,0301 \\
+\midrule
+5.\ harmonik [mA] & 5,916 & 17,684 & 17,606 & 0,262 & 0,288 \\
+7.\ harmonik [mA] & 2,464 & 12,295 & 41,325 & 0,747 & 0,815 \\
+11.\ harmonik [mA] & 0,563 & 5,449 & 4,913 & 5,161 & 0,147 \\
+13.\ harmonik [mA] & 0,919 & 4,824 & 11,735 & 11,709 & 0,428 \\
+17.\ harmonik [mA] & 0,150 & 4,277 & 4,128 & 4,728 & 0,213 \\
+19.\ harmonik [mA] & 0,212 & 3,694 & 6,016 & 5,313 & 0,300 \\
+3./9./15.\ harmonik [mA] & 0,598 / --$^{b}$ / --$^{b}$ & --$^{b}$ & 0,042 / 0,015 / 0,020 & 1,207 / 1,000 / 0,587 & 2,722 / 1,874 / 1,936 \\
+THD(2..40) [\%] & 6,586 & 2,769$^{c}$ & 0,9500 & 0,3281 & 0,1548 \\
+\midrule
+Tork $6 f_e$ [mN\,m] & 5,256 & 9,066 & 37,55 & 0,59 & 0,64 \\
+Tork $12 f_e$ [mN\,m] & 0,783 & 1,930 & 4,43 & 4,45 & 0,25 \\
+Hız tepe-tepe / std [rpm] & 47,8/16,4 & 273/76,8 & 0,276/0,067 & 0,180/0,047 & 0,224/0,062 \\
+\midrule
+Bara gücü [W] & 1,72 & 211,33 & 591,29 & 591,29 & 591,29 \\
+$P_{cu}$ toplam [W] & 0,757 & 93,653 & 117,659 & 117,654 & 117,643 \\
+$P_{cu}$ harmonik 2..40 [mW] & 0,208 & 31,727 & 10,6 & 1,27 & 0,28 \\
+$P_{cu}$ ara harmonik / avlanma payı [\%] & 93,2 & 56,3 & --$^{d}$ & --$^{d}$ & --$^{d}$ \\
+Verim $P_{\text{yük}}/P_{\text{bara}}$ [\%] & --$^{e}$ & --$^{e}$ & 79,695 & 79,696 & 79,696 \\
+\bottomrule
+\end{tabular}
+
+\vspace{4pt}
+\begin{minipage}{\linewidth}
+\footnotesize
+$^{a}$ V/f 3~N\,m'de kararlı hal yoktur: yük 3~N\,m'ye çıkarken $t = 0{,}8035$~s'de kayar.
+Sütunlar yarı-durağandır (avlanma var): 0~N\,m için 1,50--1,90~s penceresi; $\approx 0{,}72$~N\,m
+için $0 \to 2$~N\,m yavaş rampasında 1,49--1,69~s penceresi (pencere ort.\ $T_{\text{yük}} = 0{,}752$~N\,m).\\
+$^{b}$ Kaynak V/f için 9.\ ve 15.\ harmonikleri vermez; 3.\ harmonik yalnızca 0~N\,m penceresinde verilir.\\
+$^{c}$ Avlanma modülasyonu ve artan yükün sızıntısıyla şişmiştir; bu noktada THD(3..13) $= \%1{,}260$ daha iyi ölçüdür.\\
+$^{d}$ Bant ayrımı yalnızca V/f analizinde yapılmıştır. FOC'ta temel bileşen $P_{cu}$'nun \%99,99'udur;
+harmonik 2..40 ve PWM bandı ($> 40.$, 4,2~mW) dışında kalan, $\pm 0{,}02$~W kapanış çözünürlüğü içindedir.\\
+$^{e}$ V/f metriklerinde verim yoktur. Pencere yarı-durağandır ve motor enerji dengesi kapanmaz
+($\approx 0{,}72$~N\,m'de giriş $-$ $P_{cu}$ $-$ $P_{em}$ $= +5{,}720$~W); bu yüzden hesaplanmamıştır.
+\end{minipage}
+\caption{Dört durumun karşılaştırması, 1500~rpm. FOC: pencere 1,75--1,95~s, 3~N\,m
+(\texttt{FOC\_HCA\_varyant2/metrics.txt}, tork $6 f_e$/$12 f_e$, hız ve $P_{cu}$ satırları README
+tablosundan). V/f: \texttt{open\_loop/metrics.txt} özet tablosu, hız satırı README'den.
+Harmonikler gerçek (ham) faz-A akımındandır.}
+\label{tab:karsi}
+\end{table}
+
+\subsection{Açık çevrim V/f}
+\label{sec:vf}
+
+\paragraph{Kalkış yok (deck A).} DC hizalama vektöründe ölü zaman faz A'dan
+$(4/3) \cdot 9{,}30 = 12{,}4$~V götürür; bu, \texttt{V\_ALIGN} $= 10$~V'tan
+büyüktür. Hizalama boyunca akım 0,62~mA'de kalır ve rotor hizalanmaz. Rampada
+akım, komut genliği ölü zaman bandından çıkınca belirir: ilk kez 0,1~A'i
+$t = 0{,}991$~s'de, referans 276~rpm ve $V = 11{,}55$~V iken geçer. Rotor bu
+sırada durmaktadır ve senkrona giremez; yalnızca $\pm 43$~rpm sallanır. Modelin
+önceki sürümünün ölü zamansız ikizi (\texttt{DeadTime<0>}) 3,22~A ile hizalanmış ve
+rampayı izlemiştir.
+
+\paragraph{Yük altında kararlı hal yok (deck B, dyno ile kalkış).} V/f sürücüsü
+avlanır ve salınım büyür; her koşuda kutup kayması ($\delta > 180^\circ$) olur:
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Koşu & Kayma anı & Kayma anındaki yük \\
+\midrule
+3~N\,m (50~ms rampa) & 0,8035~s & 3~N\,m (rampa sırasında) \\
+$0 \to 2$~N\,m yavaş rampa & 1,796~s & \textbf{1,072~N\,m} \\
+0~N\,m & 3,048~s & 0 \\
+\bottomrule
+\end{tabular}
+\caption{V/f kayma anları (\texttt{open\_loop/README.md}).}
+\end{table}
+
+Avlanma frekansı boşta yaklaşık 5~Hz, yük altında 9--10~Hz'dir; boşta büyüme hızı
+1,70~s$^{-1}$'dir. Doğrusallaştırılmış ortalama model, ölü zamansız durumda da
++1,32~s$^{-1}$ (13,95~Hz) verir: avlanma, kararlılaştırıcı geri beslemesi olmayan
+V/f yasasından gelir; ölü zaman frekansını değiştirir ve kayma torkunu düşürür.
+3~N\,m için yasa 60,5~V komut eder; statik çekme torku 3~N\,m'ye ancak ölü
+zamansız 71~V, ölü zamanlı 82~V'ta ulaşır. FOC'un MTPA noktası yaklaşık 93~V ve
+ölü zaman için yaklaşık 12~V daha ister.
+
+\paragraph{Ölü zaman sağlaması.} Yavaş rampada, kaymadan önce $\hat I_1 > 3$~A
+olan 18 periyotta ölçülen $\Delta V_1 = V_{\text{uygulanan}} - V_{\text{komut}}$
+10,8 / 11,6 / 12,0~V'tur (min / medyan / maks), akıma göre medyan $-175^\circ$.
+Teori $(4/\pi) \cdot 9{,}30 = 11{,}84$~V, akıma terstir. Uygulanan temel bileşen,
+komut edilen 60,5~V'a karşı 49,3~V'tur.
+
+\paragraph{Harmonikler.} Düşük mertebeli harmonikler küçüktür (Tablo~\ref{tab:karsi});
+2..40 harmonikleri bakır kaybının en çok \%0,05'ini taşır. Akımdaki asıl
+temel dışı bileşen avlanmanın ara harmonik ve yan bantlarıdır.
+\texttt{V\_VF\_MAX} tavanı (yalnızca 3790~rpm üstünde aktif) ve minimum darbe
+kırpması bu çalışma noktalarında hiç devreye girmez.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.6\textheight,keepaspectratio,trim=0 0 0 20bp,clip]{figures/hca_karsilastirma/fw_vf_hiz_tork.png}
+\caption{V/f deck B: dyno 0,70~s'de bırakılır, yük 0,75~s'de başlar. Üstte hız,
+ortada elektromanyetik tork (ince) ve yük torku (kesikli), altta yük açısı
+$\delta = \theta_{\text{cmd}} - \theta_e$. Üç koşunun üçü de kayar: 3~N\,m 0,8035~s'de,
+yavaş rampa 1,796~s'de (1,072~N\,m), boşta koşu 3,048~s'de. Görüntünün üst başlık
+şeridi kırpılmıştır.}
+\label{fig:vf_kayma}
+\end{figure}
+
+\subsection{FOC, HCA yok (koşu A)}
+
+Enkodersiz kalkış başarılıdır: devir 0,5000~s'de, $\Delta = -68{,}91^\circ$,
+devir anında $\hat\theta - \theta_e = -13{,}48^\circ$. Pencerede 7.\ harmonik
+41,325~mA, 5.\ harmonik 17,606~mA, tork $6 f_e$ dalgalanması 37,55~mN\,m'dir. Gözlemci
+açısı $+8{,}016^\circ$ sapmalıdır (Şekil~\ref{fig:aci}); gerçek $i_d$ komut
+edilen $-0{,}95$~A yerine $-1{,}68$~A'dir. Tepe $|v_{dq}|$ 107~V'tur
+($V_{LIM} = 152$~V); kapalı çevrimde gerilim sınırı veya CCR kırpması hiç
+devreye girmez. Gözlemci izleme koruması hiç tetiklenmez.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.62\textheight,keepaspectratio]{figures/hca_karsilastirma/foc_hca_v2_aci_hiz.png}
+\caption{FOC, koşu A/B/C: gerçek ve kestirilen hız (üst), C koşusunda açı hatası
+$\hat\theta - \theta_e$ ve $\theta_{\text{obs}} - \theta_e$ (ikinci; kesikli
+çizgi 0,5~s devir anı), pencerede gerçek ve kestirilen açı (üçüncü) ve
+pencerede açı hatası (alt). 400~rpm civarında $+51^\circ$'ye çıkan hata
+1500~rpm'de $+8^\circ$'ye iner; üzerinde $6 f_e$ dalgalanması vardır.}
+\label{fig:aci}
+\end{figure}
+
+\subsection{FOC + HCA 5./7.\ harmonik (koşu B)}
+
+HCA 1,415~s'de tam devrededir. 5.\ ve 7.\ harmonik 17,606 / 41,325~mA'den
+0,262 / 0,747~mA'e iner; tork $6 f_e$ 37,55~mN\,m'den 0,59~mN\,m'ye düşer.
+Hedef dışı 11./13.\ harmonikler ve tork $12 f_e$ (4,45~mN\,m) değişmez. HCA
+çıkışı $2|U_5| = 4{,}00$~V ve $2|U_7| = 5{,}95$~V'tur; ölü zaman teorisi
+$(4/\pi) \cdot 9{,}30/k$ ise 2,37 / 1,69~V verir. $\alpha$ veya $\beta$
+çıkışı pencerenin 1821 / 6000 tikinde $\pm 8$~V sınırındadır. A'da olmayan
+3./9./15.\ harmonikler belirir (1,21 / 1,00 / 0,59~mA). Uydurulan zaman sabitleri
+$\tau_5 = 93$~ms, $\tau_7 = 74$~ms'dir.
+
+\subsection{FOC + HCA varyant 2, altı harmonik (koşu C)}
+
+Altı hedef harmoniğin tümü 0,15--0,8~mA aralığına iner; THD(2..40) \%0,1548,
+tork $6 f_e$ / $12 f_e$ 0,64 / 0,25~mN\,m olur. Hedef dışı 23./25.\ harmonikler
+(3,29 / 3,17~mA) yerinde kalır. HCA çıkışları $2|U_k|$: 5.\ 4,15; 7.\ 6,05;
+11.\ 0,57; 13.\ 1,81; 17.\ 0,64; 19.\ 0,77~V. Sınırda geçen süre 2043 / 6000
+tiktir; triplen harmonikler B'dekinden büyüktür (2,72 / 1,87 / 1,94~mA).
+Uydurulan $\tau$: 94 / 74 / 53 / 92 / 122 / 137~ms ($R^2$ 0,51--0,97). Hız
+tepe-tepe değeri C'de (0,224~rpm) B'dekinden (0,180~rpm) biraz yüksektir.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.55\textheight,keepaspectratio]{figures/hca_karsilastirma/foc_hca_v2_fft.png}
+\caption{Faz-A akımının FFT'si, 1,75--1,95~s, 0--2,5~kHz, $6k \pm 1$ işaretli.
+Üst: A (HCA yok); orta: B (HCA 5/7), 5.\ ve 7.\ bastırılmış, 3., 9., 15.\ ve 21.\
+çizgiler belirmiş; alt: C (altı harmonik), 5--19 bastırılmış, 23.\ ve 25.\
+yerinde.}
+\label{fig:fft}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.55\textheight,keepaspectratio]{figures/hca_karsilastirma/foc_hca_v2_tork_hiz.png}
+\caption{FOC elektromanyetik tork (üst: tüm koşu; orta: pencerede 30~ms, ham)
+ve hız sapması (alt, pencerede 30~ms). A'daki $6 f_e$ (600~Hz) tork
+dalgalanması B ve C'de kaybolur.}
+\label{fig:tork}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.62\textheight,keepaspectratio]{figures/hca_karsilastirma/foc_hca_v2_hca.png}
+\caption{HCA iç büyüklükleri, sol B, sağ C: hata $2|E_k|$ ($\alpha$ ekseni,
+logaritmik), çıkış $2|U_k|$ (noktalı çizgiler: $(4/\pi)\Delta V/k$ teorisi),
+devreye alma (\texttt{hca\_ctl}, sahiplik, hazırlama) ve pencerede $u_\alpha$,
+$u_\beta$. 5.\ ve 7.\ çıkışlar teorinin belirgin üstünde oturur; $u_\alpha$,
+$u_\beta$ sık sık $\pm 8$~V'ta kırpılır.}
+\label{fig:hca}
+\end{figure}
+
+\section{Kayıp etkisi}
+\label{sec:kayip}
+
+\paragraph{HCA'nın enerji kazancı ihmal edilebilir.} 2..40 harmoniklerinin bakır
+kaybı A $\to$ B $\to$ C sırasıyla 10,6~mW $\to$ 1,27~mW $\to$ 0,28~mW'dir;
+toplam bakır kaybı ise yaklaşık 117,66~W'tır (A: 117,659~W). HCA'nın kaldırdığı
+kayıp 10,3~mW (B: 9,3~mW), yani $P_{cu}$'nun \%0,01'inden azdır. Toplam
+$P_{cu}$'daki A--C farkı (16~mW) $\pm 0{,}02$~W kapanış çözünürlüğü içindedir;
+bara gücü (591,29~W) ve verim (\%79,695--79,696) üç koşuda aynıdır.
+
+\paragraph{Gözlemci açı hatası çok daha büyük bir kalemdir.} 8$^\circ$'lik
+$\hat\theta$ sapması MTPA'yı yanlış eksen takımında uygular: gerçek
+$|i| = 5{,}0341$~A, ideal MTPA ise 4,9682~A'dir. Bunun bedeli ideal MTPA'ya
+göre yaklaşık 3,07~W ek bakır kaybıdır (A: 3,067; B: 3,072; C: 3,057~W);
+HCA'nın kazancının yaklaşık 300 katı.
+
+\paragraph{Aynı torkta V/f ve FOC.} V/f'te bakır kaybının \%56--57'si ara
+harmonik/yan bant, yani avlanma akımıdır; 2..40 harmonikleri burada da ihmal
+edilebilir (\%0,003--0,05). FOC 3~N\,m dışında koşturulmadığından, aynı torktaki
+FOC kaybı $P_{cu,\mathrm{FOC}} = 1{,}5\,R_s\,(k\,T)^2$ ile ölçeklenir (kaynaktaki
+$P_{cu} \propto T^2$ varsayımı). İki $k$ tabanı kullanılmıştır:
+
+\begin{itemize}
+\item \textbf{README tabanı:} \texttt{plot.py}'nin varsayılanı
+  $k = 4{,}9682/3{,}0079 = 1{,}652$~A/(N\,m); README'ye göre FOC\_HCA'nın 1500~rpm
+  MTPA noktası. Yeni koşunun metriklerinde de ideal MTPA akımı 4,9682~A'dir. \texttt{fw\_vf\_kayip.png} ve README'deki ``8--14$\times$''
+  bu tabandadır.
+\item \textbf{Gerçek FOC tabanı:} yeni enkodersiz koşu 3,0079~N\,m'yi
+  $|i| = 5{,}0341$~A ile verir: $k = 1{,}674$~A/(N\,m). Açık çevrim
+  \texttt{plot.py}'nin karşılaştırması mevcut V/f CSV'leriyle \texttt{-{}-foc-k}
+  $= 5{,}0341/3{,}0079$ verilerek yeniden çalıştırılmıştır (simülasyon değil,
+  yalnızca son işlem; çıktı depo dışında). Çıktı, depodaki \texttt{metrics.txt} ile
+  yalnızca iki FOC satırında ve $k$ notunda farklıdır.
+\end{itemize}
+
+Bakır kaybı $k^2$ ile ölçeklenir: $(5{,}0341/4{,}9682)^2 \approx 1{,}027$, yani
+FOC kaybı yaklaşık \%2,7 artar, oran yaklaşık \%2,6 düşer.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+ & & & \multicolumn{2}{c}{$k = 1{,}652$ (README)} & \multicolumn{2}{c}{$k = 1{,}674$ (gerçek FOC)} \\
+\cmidrule(lr){4-5}\cmidrule(l){6-7}
+V/f noktası & $T_{em}$ [N\,m] & V/f $P_{cu}$ [W] & FOC $P_{cu}$ [W] & V/f $\div$ FOC & FOC $P_{cu}$ [W] & V/f $\div$ FOC \\
+\midrule
+$\approx 0{,}25$~N\,m & 0,263 & 8,416 & 0,87 & 9,63$\times$ & 0,90 & 9,38$\times$ \\
+$\approx 0{,}49$~N\,m & 0,486 & 23,914 & 3,00 & 7,97$\times$ & 3,08 & 7,76$\times$ \\
+$\approx 0{,}72$~N\,m & 0,723 & 93,653 & 6,63 & 14,13$\times$ & 6,80 & 13,76$\times$ \\
+\bottomrule
+\end{tabular}
+\caption{Aynı torkta bakır kaybı. V/f: zaman alanı $P_{cu}$, yavaş rampa pencereleri;
+avlanma payı sırasıyla \%56,9 / 56,6 / 56,3. README tabanında oran 8--14$\times$,
+gerçek FOC tabanında 7,8--13,8$\times$'tir.}
+\label{tab:ayni_tork}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/hca_karsilastirma/fw_vf_kayip.png}
+\caption{V/f bakır kaybı dökümü (üç faz Parseval): temel, ara harmonik/avlanma
+yan bantları, harmonik 2..40 ve PWM bandı; sağda temel dışı kısımlar logaritmik.
+Taralı çubuklar aynı torkta FOC'tur ve README tabanını ($k = 1{,}652$) kullanır;
+gerçek FOC tabanında yaklaşık \%2,7 daha yüksektir. Eksen etiketleri
+pencere ortalaması yük torkudur ($\approx 0{,}25$/0,51/0,75~N\,m); tablolar
+ortalama $T_{em}$'yi (0,263/0,486/0,723~N\,m) kullanır.}
+\label{fig:kayip}
+\end{figure}
+
+\paragraph{Sonuç.} Kayıplar açısından belirleyici olan kontrol yöntemidir:
+V/f, avlanma akımı yüzünden aynı torkta FOC'un yaklaşık 8--14 katı (README tabanı;
+gerçek FOC tabanında 7,8--13,8 katı) bakır kaybı üretir; FOC içinde ise gözlemci açı hatası 3~W mertebesindedir. HCA'nın kayıp
+etkisi mW mertebesindedir ve önemsizdir. HCA'nın faydası enerji değil, akım
+harmoniklerinin ve tork dalgalanmasının bastırılmasıdır: 5./7.\ harmonikte
+\%98--99 azalma, tork $6 f_e$'de 37,55~mN\,m'den 0,59--0,64~mN\,m'ye düşüş.
+
+\section{Bulgular ve açık noktalar}
+
+Aşağıdakiler simülasyon bulguları ve olası sonraki adımlardır. Firmware'de veya
+simülasyonlarda hiçbir değişiklik yapılmamıştır.
+
+\begin{enumerate}
+\item \textbf{Ölü zaman gözlemciyi saptırır.} Gözlemci CCR'lerden kurulan komut
+  gerilimini $v^*$ integre eder; bu gerilim, motora hiç ulaşmayan yaklaşık
+  11,8~V'luk ölü zaman gerilimini içerir. Kapalı çevrimde $\hat\theta$ hatası
+  400~rpm civarında (yaklaşık 0,58~s, neredeyse yüksüz) $+51^\circ$, 600~rpm'de
+  $+30^\circ$, 1500~rpm / 3~N\,m'de $+8{,}0^\circ$'dir ($|\hat\eta|/\psi_{a,\mathrm{ref}} = 1{,}19$).
+  Akı oranı devir ve kapalı çevrimde en çok 1,40'a çıkar; \texttt{OBS\_FLUX\_HI}
+  $= 1{,}5$ tetik eşiğine \%7 pay kalır (I/f'te 1,45; hizalamada, izleme kapalıyken,
+  1,566). Olası adım: $v^*$'a ölü zaman modeli ($\mathrm{sign}(i)\,\Delta V$) veya
+  benzeri bir düzeltme eklemek; firmware için karar gerekir.
+\item \textbf{$6 f_e$ yolu ve HCA doyumu.} Ölü zaman $\theta_{\text{obs}}$'a $6 f_e$
+  dalgalanması koyar; PLL'in $K_p$'si bunu $\hat\omega$'ya (600~Hz'de 0,40~rad/s mek.),
+  hız PI'ın $K_p$'si de $i_{q,\mathrm{ref}}$'e taşır ($6 f_e$'de 56,8512~mA; kapanış
+  $0{,}400 \times 0{,}14206 = 56{,}8$~mA). Akım döngüsü bunu uygular: A'da gerçek
+  $i_q$'da $6 f_e$'de 58,7~mA vardır ve 5./7.\ akımının çoğu buradan gelir. HCA
+  açıkken $i_{q,\mathrm{ref}}$ dalgalanması kalır (yaklaşık 62~mA), yani HCA akım
+  döngüsüyle çekişir: 5./7.\ çıkışları ölü zaman teorisinin \%69--258 üstündedir ve $\pm 8$~V
+  sınırında geçen süre pencerenin \%30--34'üdür (1821 ve 2043 / 6000 tik). B ve
+  C'de A'da olmayan triplen harmonikler (3., 9., 15.) belirir; en olası kaynak bu
+  kırpmadır. Kararsızlık yoktur. Olası adımlar: hız PI'dan önce $\hat\omega$'yı
+  süzmek veya çentik uygulamak, hız PI'ı HCA tesisinin parçası saymak ya da HCA
+  çıkışını gözlemcinin $v^*$'ına eklemek. Bunlar firmware'den sapma olur.
+\item \textbf{Artıklar $N_s$ yuvarlama kaymasına uyar.} HCA referansları
+  $f_s/300 = 100{,}0118$~Hz'de, motor 99,999~Hz'de döner (12,6--13,3~mHz kayma).
+  Beklenen artık $\hat I_{A,k} \cdot 2\pi k\,\Delta f \cdot \tau$, tasarım
+  $\tau = 40$~ms ile C'de ölçülenle uyumludur (ör.\ 5.: 0,279 beklenen, 0,288~mA
+  ölçülen; 7.: 0,918 / 0,815~mA). Kesinleştirmek için $f_s/f_e$'yi tam sayı yapan
+  (yaklaşık 1500,18~rpm) bir C koşusu gerekir; yapılmamıştır.
+\item \textbf{Uydurulan $\tau$ tasarımdan farklı.} Uydurulan $\tau$ 74--137~ms'dir
+  (C'de 11.\ harmonik 53~ms, $R^2 = 0{,}51$); tasarım 40~ms'dir. Bu $\tau$'larla
+  yukarıdaki formül artığı 2--3 kat fazla öngörür. Veriler iki açıklamayı
+  ayıramaz: uydurmalar $\pm 8$~V kırpması ve vuruşla şişmiştir ya da uyum kısmen
+  rastlantıdır. HCA kazançları ideal örneklemeli enkoderli tesis için
+  tasarlanmıştır; $\times 16$ ortalama ve enkodersiz döngüyle tesis değişmiştir.
+\item \textbf{ADC örnekleyici farkı.} Pencerede 16 örnek ortalamasının ham
+  akımdan yeniden hesabı 0,49~mA rms fark bırakır; $5 f_e$'de 0,16~mA. HCA
+  \emph{ADC modelindeki} harmoniği sıfıra sürdüğünden 5.\ harmonikte yaklaşık
+  0,2~mA altındaki gerçek akım artıkları bu modelle çözülemez; $-$\%98\ldots$-$\%99'luk
+  ana azalmalar etkilenmez.
+\item \textbf{Modellenmeyenler.} float32/CORDIC aritmetiği, ADC kuantalaması
+  ($\times 16$ ortalamadan önce 16,1~mA/LSB; harmonik akımlarla aynı mertebede,
+  donanımda HCA için önemli) ve bara dalgalanması modellenmemiştir.
+\end{enumerate}
+
+\section{Özet}
+
+\begin{itemize}
+\item Firmware V/f bu evirici ve motorla kalkamaz (ölü zaman hizalama gerilimini yer)
+  ve 1500~rpm'de avlanır; her yükte kayar (3~N\,m'de 0,8035~s, rampada 1,072~N\,m,
+  boşta 3,048~s).
+\item Enkodersiz FOC kalkar ve 1500~rpm / 3~N\,m'de kararlı çalışır; THD(2..40)
+  \%0,9500, tork $6 f_e$ 37,55~mN\,m.
+\item HCA 5/7 hedef harmonikleri \%98--99 bastırır; varyant~2 altı harmoniğin
+  tümünü bastırır ve THD(2..40)'ı \%0,1548'e indirir. Bedeli $\pm 8$~V doyumu ve
+  yeni triplen harmoniklerdir.
+\item Kayıpta belirleyici olan kontrol yöntemidir (V/f aynı torkta 8--14$\times$ README tabanında, 7,8--13,8$\times$ gerçek FOC tabanında),
+  HCA değil (mW mertebesi). FOC içindeki en büyük kayıp kalemi 8$^\circ$ gözlemci
+  hatasıdır (3,07~W).
+\end{itemize}
+
+\end{document}
